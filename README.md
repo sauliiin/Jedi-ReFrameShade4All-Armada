@@ -1,11 +1,26 @@
-# Jedi ReFrameShade4All
+# Jedi ReFrameShade4All — Armada (ARM64)
 
-**One Decky plugin that runs OptiScaler (Frame Generation + upscaling) and ReShade (with add-ons) together — on the same game, without fighting over the same DLL.**
+**A fork of [Jedi ReFrameShade4All](https://github.com/sauliiin/Jedi-ReFrameShade4All) for [Armada](https://github.com/armada-os/armada) handhelds (Snapdragon, Adreno GPU): OptiScaler upscaling and ReShade (with add‑ons) on the same game, from one Decky panel, without the two fighting over the same DLL.**
 
 It fuses two mature Decky plugins into a single panel:
 
-- **Frame Generation / upscaling** — based on [Decky‑Framegen](https://github.com/xXJSONDeruloXx/Decky-Framegen). Ships the complete bundled, hash‑verified OptiScaler `0.9.4` build (FFX 2.3 SDK / FSR 4.1.1) as the base; patched games run an OptiScaler 10 injector on top of it. The plugin pins OptiScaler's builds: it doesn't check for OptiScaler updates, and OptiScaler's own check is off (`CheckForUpdate=false`).
+- **Upscaling** — based on [Decky‑Framegen](https://github.com/xXJSONDeruloXx/Decky-Framegen). On Armada it uses the ARM64EC build of OptiScaler (see below). On a Steam Deck or another x86_64 PC it behaves like the original plugin: the bundled, hash‑verified OptiScaler `0.9.4` base with an OptiScaler 10 injector, FSR 4 and MAKO.
 - **ReShade with add‑ons** — based on [LetMeReShade(All)](https://github.com/itsOwen/LetMeReShade) (downloads ReShade from reshade.me, shader packs, AutoHDR).
+
+## On Armada (ARM64)
+
+Armada runs Windows games with Proton ARM64 (Wine ARM64EC + FEX) on the Turnip driver. The plugin detects Armada (`/usr/lib/armada/version`) or any `aarch64` system and switches to what works there:
+
+| | On Armada |
+|---|---|
+| **OptiScaler** | The ARM64EC build from [leeford/optiscaler-arm64ec](https://github.com/leeford/optiscaler-arm64ec), nightly `5685a91` (2026‑11‑28), pinned by SHA‑256. Upscalers: SGSR 1 and 2, FSR 2 and 3, XeSS, picked in OptiScaler's menu (**Insert**). Proxy names: `dxgi.dll`, `winmm.dll`, `version.dll`. GPU spoofing and ASI plugins are off, as in Armada's own OptiScaler setup. |
+| **ReShade** | The same install as on x86_64 (the x64 ReShade, which runs under FEX). **Experimental**: not tested on a device yet. Armada has no 7‑Zip, so the installer is unpacked with `unzip` or `python3`. |
+| **Launch options** | The plugin keeps Armada's `/usr/libexec/armada/armada-game-launch` wrapper in front of `%command%`. Armada Control puts it there; it applies the game's FEX, Turnip and performance settings. |
+| **Hidden** | MAKO (its renderer is x86_64 only), FSR 4 and FSR 4.1.2 Lite, HelixSR, and the Proton‑CachyOS FSR4 toggles: they need an AMD GPU or an x86_64 system. |
+
+The first OptiScaler patch downloads the ARM64EC build (190 MB) from GitHub. Each patched game gets its own copy of OptiScaler and its runtimes, about 350 MB.
+
+> ⚠️ **Untested on a device.** The ARM64EC build's release says it was compiled but nobody has run it on a device yet. Frame generation (FSR 3 FG, XeFG) generally doesn't work on Adreno, so treat this as an upscaling plugin. Test each game, and remove the patch with **Remove All** if a game doesn't start.
 
 > ⚠️ **Community fan‑merge.** This is an unofficial combination of two separate projects. It builds cleanly and the UI/back‑end are wired together, but the two injectors were never designed to coexist — **test it per game** and read the *Coexistence* and *Safety* sections below.
 
@@ -111,9 +126,11 @@ At runtime both mods hook the DXGI swap‑chain — ReShade for post‑processin
 ## Installation
 
 ### Option A — sideload the release zip (easiest)
-1. Grab `Jedi-ReFrameShade4All.zip` from the project's Releases.
-2. On the Deck (Desktop Mode): Decky → ⚙ → **Developer Mode** → **Install Plugin from ZIP**.
-3. Back in Game Mode, open the plugin, pick a Steam game and press **Patch All**.
+1. Download `Jedi-ReFrameShade4All-Armada-<version>.zip` from the project's [Releases](https://github.com/sauliiin/Jedi-ReFrameShade4All-Armada/releases).
+2. In Decky: ⚙ → **Developer Mode** → **Install Plugin from ZIP**, and pick the zip. The zip has one top folder and a plain version number, the layout the Armada Store expects for Decky plugins.
+3. Open the plugin, pick a Steam game and press **Patch All**.
+
+The plugin updates itself from this repository's releases (**Plugin Update** at the bottom of the panel).
 
 ### Option B — build from source
 See [Building](#building) below, then zip the folder (with `bin/` + `dist/`) and sideload as in Option A.
@@ -158,10 +175,10 @@ The OptiScaler binaries (`bin/`) and ReShade assets are **not committed** — th
 ## Project structure
 
 ```
-Jedi-ReFrameShade4All/
+Jedi-ReFrameShade4All-Armada/
 ├─ main.py                  # merged back-end: _OptiScalerMixin + _ReShadeMixin + _HelixSRMixin + _LsfgMixin → Plugin
 ├─ defaults/py_modules/lsfg_vk/  # MAKO services from Jedi LSFG-VK (MAKO install, profiles, ~/.jedi-lsfg wrapper)
-├─ plugin.json              # Decky manifest (name/id: Jedi-ReFrameShade4All)
+├─ plugin.json              # Decky manifest (name/id: Jedi-ReFrameShade4All-Armada)
 ├─ package.json             # version and remote_binary list
 ├─ defaults/assets/         # fgmod*.sh + reshade-*.sh install/patch scripts
 ├─ bin/                     # OptiScaler binaries (gitignored; via remote_binary)
@@ -187,6 +204,8 @@ The panel is two parallel sections under an **Advanced controls** toggle — **F
 ## Credits & licenses
 
 - **OptiScaler Frame Generation** — [Decky‑Framegen](https://github.com/xXJSONDeruloXx/Decky-Framegen) by xXJSONDeruloXx, and the [OptiScaler](https://github.com/optiscaler/OptiScaler) project.
+- **OptiScaler for ARM64EC** — [optiscaler-arm64ec](https://github.com/leeford/optiscaler-arm64ec) by leeford (GPL‑3.0, with nydal91's ARM64EC fixes; downloaded unmodified, never bundled), with Qualcomm's SGSR (BSD‑3‑Clause). Its licenses come in its zip and land in `~/fgmod/licenses/`.
+- **Armada** — [armada-os/armada](https://github.com/armada-os/armada), whose launch wrapper and Proton ARM64 this fork works with.
 - **HelixSR runtime** — [HelixSR](https://github.com/lonewolf0622/HelixSR) by lonewolf0622 (HelixSR Freeware License; downloaded unmodified, never bundled). Release check, download, setup and OptiScaler integration ported from [DeckyHelixSRManager](https://github.com/PeroTuncay/DeckyHelixSRManager) by PeroTuncay (The Unlicense).
 - **ReShade integration** — [LetMeReShade](https://github.com/itsOwen/LetMeReShade) by itsOwen, and [ReShade](https://reshade.me) by crosire.
 - **MAKO** — [Jedi LSFG-VK](https://github.com/sauliiin/Jedi-LSFG-VK), based on [decky-lsfg-vk](https://github.com/xXJSONDeruloXx/decky-lsfg-vk) by Kurt Himebauch (BSD-3-Clause, `defaults/py_modules/lsfg_vk/LICENSE`); [MAKO](https://github.com/eugeniosegala/MAKO) by Eugenio Segala and contributors (GPL-3.0-or-later; MAKO Renderer is downloaded unmodified from its newest release, never bundled); [lsfg-vk](https://lsfg-vk.dev/) by PancakeTAS; and the [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) developers.

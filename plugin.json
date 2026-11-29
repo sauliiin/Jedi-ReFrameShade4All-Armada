@@ -1,11 +1,11 @@
 {
-  "name": "Jedi-ReFrameShade4All",
+  "name": "Jedi-ReFrameShade4All-Armada",
   "author": "Jedi (OptiScaler by xXJSONDeruloXx, ReShade by itsOwen)",
   "flags": [],
   "api_version": 1,
   "publish": {
-    "tags": ["DLSS", "Framegen", "upscaling", "FSR", "reshade", "shaders"],
-    "description": "All-in-one: OptiScaler frame generation/upscaling + ReShade (with addons) in a single plugin, with automatic DLL-slot coexistence so both run together.",
-    "image": "https://raw.githubusercontent.com/sauliiin/Jedi-ReFrameShade4All/refs/heads/master/assets/optiscaler_final.png"
+    "tags": ["OptiScaler", "ARM64", "Armada", "upscaling", "SGSR", "reshade", "shaders"],
+    "description": "Jedi ReFrameShade4All for Armada (ARM64): OptiScaler ARM64EC upscaling (SGSR 2, FSR 2/3, XeSS) + ReShade (with addons) in a single plugin, with automatic DLL-slot coexistence so both run together.",
+    "image": "https://raw.githubusercontent.com/sauliiin/Jedi-ReFrameShade4All-Armada/refs/heads/master/assets/optiscaler_final.png"
   }
 }

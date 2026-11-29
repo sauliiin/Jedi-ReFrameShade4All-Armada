@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.0.0 (Armada fork)
+
+Forked from Jedi ReFrameShade4All 1.1.39 to run on [Armada](https://github.com/armada-os/armada) (ARM64). On x86_64 it still works like 1.1.39.
+
+### Added
+- **OptiScaler ARM64EC** on ARM64: the [leeford/optiscaler-arm64ec](https://github.com/leeford/optiscaler-arm64ec) nightly `5685a91`, SHA‑256 checked, with SGSR 1/2, FSR 2/3 and XeSS. Patch All copies its `OptiScaler/` runtimes next to the proxy, and removing the patch takes them out again. GPU spoofing and ASI plugins are off.
+- Armada's launch wrapper (`/usr/libexec/armada/armada-game-launch`) stays in front of `%command%` whenever the plugin rewrites a game's launch options.
+- ReShade installs without 7‑Zip (`unzip` or `python3`), and picks the 32/64‑bit DLL without `file`.
+
+### Changed
+- On ARM64 the panel hides MAKO, FSR 4.1.2 Lite, HelixSR and the Proton‑CachyOS section, and the backend refuses them. The proxy picker lists only `dxgi.dll`, `winmm.dll` and `version.dll`.
+- Remote binaries in `package.json` carry an `arch`: each system downloads only its own OptiScaler files.
+- HTTPS requests load the system CA bundle when Decky's Python has none, as on Armada's Fedora base.
+- Plugin updates come from [Jedi-ReFrameShade4All-Armada](https://github.com/sauliiin/Jedi-ReFrameShade4All-Armada) releases.
+
 ## 1.1.39
 
 ### Changed

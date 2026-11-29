@@ -55,10 +55,45 @@ check_dependencies() {
         SEVEN_Z_CMD="7zz"
     elif command -v 7za &> /dev/null; then
         SEVEN_Z_CMD="7za"
+    elif command -v unzip &> /dev/null || command -v python3 &> /dev/null; then
+        # Armada has no 7-Zip: ReShade_Setup.exe is a zip behind a PE stub, which unzip and Python also read.
+        log_message "7-Zip not found, extracting ReShade with unzip or python3"
     else
-        echo "Error: Could not find a supported 7-Zip executable (tried: 7z, 7zz, 7za)."
+        echo "Error: Could not find 7-Zip (7z, 7zz, 7za), unzip or python3 to extract ReShade."
         exit 1
     fi
+}
+
+# Extracts the files of ReShade_Setup.exe into the current folder, without their paths (like 7z e).
+extract_reshade_setup() {
+    local setup="$1"
+    if [[ -n "$SEVEN_Z_CMD" ]]; then
+        "$SEVEN_Z_CMD" -y e "$setup" 1> /dev/null
+        return $?
+    fi
+    if command -v unzip &> /dev/null; then
+        local rc=0
+        # Exit code 1 is a warning: the PE stub in front of the zip.
+        unzip -o -j -qq "$setup" -x "*/" -d . 2> /dev/null || rc=$?
+        if [[ $rc -le 1 ]] && [[ -f ./ReShade64.dll ]]; then
+            return 0
+        fi
+        log_message "unzip couldn't extract ReShade (exit $rc), trying python3"
+    fi
+    command -v python3 &> /dev/null || return 1
+    python3 -I - "$setup" <<'PY'
+import os
+import sys
+import zipfile
+
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    for info in archive.infolist():
+        name = os.path.basename(info.filename)
+        if info.is_dir() or not name:
+            continue
+        with archive.open(info) as source, open(name, "wb") as target:
+            target.write(source.read())
+PY
 }
 
 setup_directories() {
@@ -378,7 +413,7 @@ setup_reshade() {
     download_reshade_installer "./ReShade_Setup.exe"
     
     # Extract the installer
-    "$SEVEN_Z_CMD" -y e "./ReShade_Setup.exe" 1> /dev/null || {
+    extract_reshade_setup "./ReShade_Setup.exe" || {
         log_message "Failed to extract ReShade"
         removeTempDir
         exit 1

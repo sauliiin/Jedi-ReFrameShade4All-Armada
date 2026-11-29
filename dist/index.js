@@ -2,7 +2,7 @@
 // @ts-ignore
 
 // Prevents it from being duplicated in output.
-const manifest = {"name":"Jedi-ReFrameShade4All","author":"Jedi (OptiScaler by xXJSONDeruloXx, ReShade by itsOwen)","flags":[],"api_version":1,"publish":{"tags":["DLSS","Framegen","upscaling","FSR","reshade","shaders"],"description":"All-in-one: OptiScaler frame generation/upscaling + ReShade (with addons) in a single plugin, with automatic DLL-slot coexistence so both run together.","image":"https://raw.githubusercontent.com/sauliiin/Jedi-ReFrameShade4All/refs/heads/master/assets/optiscaler_final.png"}};
+const manifest = {"name":"Jedi-ReFrameShade4All-Armada","author":"Jedi (OptiScaler by xXJSONDeruloXx, ReShade by itsOwen)","flags":[],"api_version":1,"publish":{"tags":["OptiScaler","ARM64","Armada","upscaling","SGSR","reshade","shaders"],"description":"Jedi ReFrameShade4All for Armada (ARM64): OptiScaler ARM64EC upscaling (SGSR 2, FSR 2/3, XeSS) + ReShade (with addons) in a single plugin, with automatic DLL-slot coexistence so both run together.","image":"https://raw.githubusercontent.com/sauliiin/Jedi-ReFrameShade4All-Armada/refs/heads/master/assets/optiscaler_final.png"}};
 const API_VERSION = 2;
 const internalAPIConnection = window.__DECKY_SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED_deckyLoaderAPIInit;
 // Initialize
@@ -180,15 +180,40 @@ function withLsfgWrapper(opts, enabled) {
     const next = tokens.join(" ");
     return next === "%command%" ? "" : next;
 }
-// For writers that rebuild the launch options from scratch: keeps ~/.jedi-lsfg when the game had it.
+// Armada's launch wrapper: it applies the game's FEX, Turnip and performance settings from Armada Control, which
+// puts it right before %command% in every game. A game launched without it loses those settings.
+const ARMADA_WRAPPER = "/usr/libexec/armada/armada-game-launch";
+function hasArmadaWrapper(opts) {
+    return (opts || "").trim().split(/\s+/).includes(ARMADA_WRAPPER);
+}
+// Puts the Armada wrapper back right before %command% (and before ~/.jedi-lsfg, which must stay next to it).
+function withArmadaWrapper(opts) {
+    const tokens = (opts || "").trim().split(/\s+/).filter((t) => t && t !== ARMADA_WRAPPER);
+    let command = tokens.indexOf("%command%");
+    if (command < 0) {
+        command = 0;
+        while (command < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[command]))
+            command++;
+        tokens.splice(command, 0, "%command%");
+    }
+    if (command > 0 && tokens[command - 1] === LSFG_WRAPPER)
+        command--;
+    tokens.splice(command, 0, ARMADA_WRAPPER);
+    return tokens.join(" ");
+}
+// For writers that rebuild the launch options from scratch: keeps ~/.jedi-lsfg and Armada's wrapper when the game had them.
 function setLaunchOptionsKeepingLsfg(appId, options, current) {
-    const next = hasLsfgWrapper(current) ? withLsfgWrapper(options, true) : options;
+    let next = hasLsfgWrapper(current) ? withLsfgWrapper(options, true) : options;
+    if (hasArmadaWrapper(current))
+        next = withArmadaWrapper(next);
     SteamClient.Apps.SetAppLaunchOptions(appId, next);
     return next;
 }
 
 // Shared constants for the application
-const PLUGIN_TITLE = "Jedi ReFrameShade4All";
+const PLUGIN_TITLE = "Jedi ReFrameShade4All (Armada)";
+// What the backend runs on (get_host_info); null until it answers. On ARM64 the AMD and x86_64 extras are hidden.
+const getHostInfo = callable("get_host_info");
 // The panel's palette: state colors, section titles and the two main buttons' outline. Regular text keeps Steam's color.
 const COLORS = { ok: "#22d3ee", warn: "#fde047", error: "#ff5c93", title: "#c084fc", muted: "#9aa7bd" };
 // Scoped to the panel's wrapper: the Quick Access menu is shared with other plugins. If a Steam update renames its
@@ -248,7 +273,10 @@ const DEFAULT_PROXY_DLL = "dxgi.dll";
 // 4.0.2c, 4.1.1, 4.1.2 Lite and HLX DLSS in one game, picked in OptiScaler's menu.
 const DEFAULT_FSR4_VARIANT = "deck-all";
 
-function OptiScalerControls({ fgmodInfo, fsr4Variant = DEFAULT_FSR4_VARIANT, appid = "", }) {
+// The OptiScaler ARM64EC build only loads as dxgi, winmm or version.
+const ARM64EC_PROXY_DLLS = ["dxgi.dll", "winmm.dll", "version.dll"];
+function OptiScalerControls({ fgmodInfo, fsr4Variant = DEFAULT_FSR4_VARIANT, appid = "", arm64 = false, }) {
+    const proxyOptions = arm64 ? PROXY_DLL_OPTIONS.filter((o) => ARM64EC_PROXY_DLLS.includes(o.value)) : PROXY_DLL_OPTIONS;
     const [applying, setApplying] = SP_REACT.useState(false);
     const [removingOnly, setRemovingOnly] = SP_REACT.useState(false);
     const [notice, say] = useNotice();
@@ -304,13 +332,13 @@ function OptiScalerControls({ fgmodInfo, fsr4Variant = DEFAULT_FSR4_VARIANT, app
             setRemovingOnly(false);
         }
     };
-    return (window.SP_REACT.createElement(DFL.PanelSection, { title: "Framegen Management" },
+    return (window.SP_REACT.createElement(DFL.PanelSection, { title: arm64 ? "OptiScaler Management" : "Framegen Management" },
         fgmodInfo?.version && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
             window.SP_REACT.createElement("div", { style: { color: COLORS.ok } },
                 "OptiScaler bundled",
                 window.SP_REACT.createElement("div", { style: { fontSize: "0.85em", color: COLORS.muted, marginTop: "4px" } }, fgmodInfo.version)))),
         window.SP_REACT.createElement(DFL.PanelSectionRow, null,
-            window.SP_REACT.createElement(DFL.DropdownItem, { layout: "below", label: "Proxy DLL name", description: PROXY_DLL_OPTIONS.find((o) => o.value === dllName)?.hint, menuLabel: "Proxy DLL name", selectedOption: dllName, rgOptions: PROXY_DLL_OPTIONS.map((o) => ({ data: o.value, label: o.label })), onChange: (option) => setDllName(String(option.data)) })),
+            window.SP_REACT.createElement(DFL.DropdownItem, { layout: "below", label: "Proxy DLL name", description: PROXY_DLL_OPTIONS.find((o) => o.value === dllName)?.hint, menuLabel: "Proxy DLL name", selectedOption: dllName, rgOptions: proxyOptions.map((o) => ({ data: o.value, label: o.label })), onChange: (option) => setDllName(String(option.data)) })),
         appid ? (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
             window.SP_REACT.createElement(DFL.PanelSectionRow, null,
                 window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", onClick: handleApplyOnlyOpti, disabled: applying || removingOnly }, applying ? "Applying…" : "Apply only OptiScaler")),
@@ -729,7 +757,10 @@ function LiteProgressBox({ progress }) {
 }
 // advancedToggle/advancedSections come from MainContent: the game section draws them so its Proton-CachyOS
 // toggles can sit in the Advanced area while their state stays here.
-function SteamGameCombinedSection({ fsr4Variant, appid, setAppid, addon, advanced, onEnginesChanged, advancedToggle, advancedSections, }) {
+// arm64: true on ARM64 (Armada), false on x86_64, null until the backend says. MAKO, the Proton-CachyOS FSR4
+// toggles and HelixSR show only on x86_64.
+function SteamGameCombinedSection({ fsr4Variant, appid, setAppid, addon, advanced, onEnginesChanged, advancedToggle, advancedSections, arm64 = null, }) {
+    const x86Extras = arm64 === false;
     const [games, setGames] = SP_REACT.useState([]);
     const [status, setStatus] = SP_REACT.useState(null);
     const [busy, setBusy] = SP_REACT.useState(false);
@@ -1099,9 +1130,18 @@ function SteamGameCombinedSection({ fsr4Variant, appid, setAppid, addon, advance
         setFsr4Indicator(false);
         setFsr4LitePath("");
         void loadStatus(id);
-        void loadCachyos(id);
-        void loadLsfg(id);
+        if (x86Extras) {
+            void loadCachyos(id);
+            void loadLsfg(id);
+        }
     };
+    // A game picked before the backend said what it runs on gets the x86_64 extras once it does.
+    SP_REACT.useEffect(() => {
+        if (x86Extras && pickedGame.current) {
+            void loadCachyos(pickedGame.current);
+            void loadLsfg(pickedGame.current);
+        }
+    }, [x86Extras]);
     // The panel stays mounted with the menu closed, so the list is read again whenever the dropdown opens.
     const refreshGames = async () => {
         try {
@@ -1185,7 +1225,7 @@ function SteamGameCombinedSection({ fsr4Variant, appid, setAppid, addon, advance
         status && appid && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
             window.SP_REACT.createElement("div", { style: { fontSize: "0.85em", padding: "8px", backgroundColor: "rgba(255,255,255,0.05)", borderRadius: "4px" } },
                 window.SP_REACT.createElement("div", null,
-                    "Frame Generation: ",
+                    arm64 ? "OptiScaler: " : "Frame Generation: ",
                     window.SP_REACT.createElement("span", { style: { color: status.optiscaler_patched ? COLORS.ok : undefined } }, status.optiscaler_patched ? (advanced && status.optiscaler_slot ? `On · ${status.optiscaler_slot}` : "On") : "Off")),
                 status.optiscaler_patched && status.optiscaler_variant_label && (window.SP_REACT.createElement("div", null,
                     "Upscaler: ",
@@ -1202,17 +1242,17 @@ function SteamGameCombinedSection({ fsr4Variant, appid, setAppid, addon, advance
             window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", description: makoUpdate.installed_version ? `v${makoUpdate.installed_version} installed.` : undefined, disabled: busy, onClick: () => void handleMakoUpdate() }, `Update MAKO Renderer to v${makoUpdate.latest_version}`))),
         appid && (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
             // Lite brings its own Proton, so it shows for every game.
-            window.SP_REACT.createElement(DFL.PanelSectionRow, null,
-                window.SP_REACT.createElement(DFL.ToggleField, { label: "Proton FSR4 → 4.1.2 Lite", description: "Downloads latest Proton-CachyOS and injects FSR 4.1.2 Lite into it.", checked: !!fsr4LitePath, disabled: busy || !cachyos, onChange: (v) => void handleFsr4LiteToggle(v) })),
-            liteBoxVisible && protonJob !== "latest" && window.SP_REACT.createElement(LiteProgressBox, { progress: liteProgress }),
+            x86Extras && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
+                window.SP_REACT.createElement(DFL.ToggleField, { label: "Proton FSR4 → 4.1.2 Lite", description: "Downloads latest Proton-CachyOS and injects FSR 4.1.2 Lite into it.", checked: !!fsr4LitePath, disabled: busy || !cachyos, onChange: (v) => void handleFsr4LiteToggle(v) }))),
+            x86Extras && liteBoxVisible && protonJob !== "latest" && window.SP_REACT.createElement(LiteProgressBox, { progress: liteProgress }),
             // The Lite Proton is installed but Steam doesn't list it yet: it needs a restart.
-            liteNeedsRestart && window.SP_REACT.createElement(RestartSteamRows, { busy: busy }),
+            x86Extras && liteNeedsRestart && window.SP_REACT.createElement(RestartSteamRows, { busy: busy }),
             status?.optiscaler_patched && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
                 window.SP_REACT.createElement(DFL.ToggleField, { label: "Show upscaler in game", description: "OptiScaler's FPS overlay names the upscaler it runs. Close the game first.", checked: !!status.upscaler_overlay, disabled: busy, onChange: (v) => void handleOverlayToggle(v) }))),
-            window.SP_REACT.createElement(HelixSRPanel, null),
+            x86Extras && window.SP_REACT.createElement(HelixSRPanel, null),
             window.SP_REACT.createElement(DFL.PanelSectionRow, null,
                 window.SP_REACT.createElement("div", { className: "jedi-cta" },
-                    window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", onClick: handlePatchAll, disabled: busy }, busy ? "Working…" : "Patch All (FrameGen + ReShade)"))),
+                    window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", onClick: handlePatchAll, disabled: busy || arm64 === null }, busy ? "Working…" : arm64 ? "Patch All (OptiScaler + ReShade)" : "Patch All (FrameGen + ReShade)"))),
             window.SP_REACT.createElement(DFL.PanelSectionRow, null,
                 window.SP_REACT.createElement("div", { className: "jedi-cta-danger" },
                     window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", onClick: handleRemoveAll, disabled: busy }, "Remove All"))))),
@@ -1221,7 +1261,7 @@ function SteamGameCombinedSection({ fsr4Variant, appid, setAppid, addon, advance
             window.SP_REACT.createElement("div", { style: { fontSize: "0.8em", color: COLORS.ok } }, "In-game: press HOME for the ReShade overlay or INSERT for OptiScaler."))),
         advancedToggle,
         // Advanced: Proton-CachyOS's own FSR4 (no OptiScaler) and AMD's watermark, for the game picked above.
-        advanced && appid && (window.SP_REACT.createElement(DFL.PanelSection, { title: "Proton-CachyOS" },
+        advanced && appid && x86Extras && (window.SP_REACT.createElement(DFL.PanelSection, { title: "Proton-CachyOS" },
             window.SP_REACT.createElement(DFL.PanelSectionRow, null,
                 window.SP_REACT.createElement(DFL.ToggleField, { label: "Proton-CachyOS FSR4", description: "Downloads latest Proton-CachyOS, enables its built-in FSR4.", checked: fsr4Upgrade, disabled: busy || !cachyos, onChange: (v) => void handleFsr4Toggle(v) })),
             liteBoxVisible && protonJob === "latest" && window.SP_REACT.createElement(LiteProgressBox, { progress: liteProgress }),
@@ -1868,7 +1908,7 @@ const installPluginUpdate = callable("install_plugin_update");
 // Plugin self-update: compares this plugin with its newest GitHub release; the backend writes the
 // release over the plugin and Decky reloads it. (Decky's own install prompt didn't show from the Quick Access menu.)
 // Survives the reload after an update, so the reloaded panel can say it worked.
-const PLUGIN_UPDATED_KEY = "jedi-reframeshade4all-updated-to";
+const PLUGIN_UPDATED_KEY = "jedi-reframeshade4all-armada-updated-to";
 // The bullets of a release's notes, without their markdown.
 const releaseNotePoints = (notes) => String(notes || "")
     .split(/\r?\n/)
@@ -1969,6 +2009,13 @@ function MainContent() {
     const fsr4Variant = DEFAULT_FSR4_VARIANT;
     // The game is also picked once at the top and reused by the advanced sections.
     const [selectedAppid, setSelectedAppid] = SP_REACT.useState("");
+    // ARM64 (Armada) or x86_64: decides which controls the game section shows.
+    const [host, setHost] = SP_REACT.useState(null);
+    SP_REACT.useEffect(() => {
+        void safeAsyncOperation(async () => await getHostInfo(), 'MainContent -> hostInfo').then((result) => {
+            setHost(result && result.status === "success" ? result : { arm64: false });
+        });
+    }, []);
     // Only the Advanced section reads this. The panel stays mounted with the menu closed, so no polling.
     SP_REACT.useEffect(() => {
         if (!advanced)
@@ -1980,10 +2027,10 @@ function MainContent() {
     }, [advanced]);
     return (window.SP_REACT.createElement("div", { className: "jedi-panel" },
         window.SP_REACT.createElement("style", null, panelCss()),
-        window.SP_REACT.createElement(SteamGameCombinedSection, { fsr4Variant: fsr4Variant, appid: selectedAppid, setAppid: setSelectedAppid, addon: addon, advanced: advanced, onEnginesChanged: onEnginesChanged, advancedToggle: window.SP_REACT.createElement(DFL.PanelSection, null,
+        window.SP_REACT.createElement(SteamGameCombinedSection, { fsr4Variant: fsr4Variant, appid: selectedAppid, setAppid: setSelectedAppid, addon: addon, advanced: advanced, onEnginesChanged: onEnginesChanged, arm64: host ? !!host.arm64 : null, advancedToggle: window.SP_REACT.createElement(DFL.PanelSection, null,
                 window.SP_REACT.createElement(DFL.PanelSectionRow, null,
                     window.SP_REACT.createElement(DFL.ToggleField, { label: "Advanced controls", description: "Per-engine apply, proxy DLL, shaders.", checked: advanced, onChange: setAdvanced }))), advancedSections: window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
-                window.SP_REACT.createElement(OptiScalerControls, { fgmodInfo: fgmodInfo, fsr4Variant: fsr4Variant, appid: selectedAppid }),
+                window.SP_REACT.createElement(OptiScalerControls, { fgmodInfo: fgmodInfo, fsr4Variant: fsr4Variant, appid: selectedAppid, arm64: !!host?.arm64 }),
                 window.SP_REACT.createElement(ReShadeInstallerSection, { appid: selectedAppid, addon: addon, setAddon: setAddon, engineCheck: engineCheck, onEnginesChanged: onEnginesChanged })) }),
         window.SP_REACT.createElement(PluginUpdateSection, { advanced: advanced })));
 }

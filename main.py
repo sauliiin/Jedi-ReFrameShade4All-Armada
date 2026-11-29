@@ -228,6 +228,77 @@ VARIANT_EXTRA_FILENAMES = sorted(
     }
 )
 
+# Armada (https://github.com/armada-os/armada) and other native ARM64 hosts run games on Proton ARM64: Wine ARM64EC,
+# FEX for the game's x64 code, Turnip on an Adreno GPU. The x64 OptiScaler builds don't hook its ARM64EC system DLLs,
+# FSR 4 needs an AMD GPU and MAKO Renderer is x86_64 only, so there OptiScaler is an ARM64EC build (SGSR 1/2, FSR 2/3,
+# XeSS) and the AMD and x86_64 extras are off.
+ARMADA_MARKERS = ("/usr/lib/armada/version", "/usr/libexec/armada/armada-game-launch")
+ARMADA_LAUNCH_WRAPPER = "/usr/libexec/armada/armada-game-launch"
+
+
+def _detect_arm64_host() -> bool:
+    forced = os.environ.get("JEDI_HOST_ARCH", "").strip().lower()
+    if forced:
+        return forced in ("aarch64", "arm64")
+    # Decky running under FEX reports x86_64, so Armada's own files are checked first.
+    if any(os.path.exists(path) for path in ARMADA_MARKERS):
+        return True
+    return os.uname().machine.lower() in ("aarch64", "arm64")
+
+
+HOST_ARM64 = _detect_arm64_host()
+HOST_ARMADA = any(os.path.exists(path) for path in ARMADA_MARKERS)
+HOST_ARCH = "aarch64" if HOST_ARM64 else "x86_64"
+
+# OptiScaler master built for ARM64EC by https://github.com/leeford/optiscaler-arm64ec (with the Adreno and Wine fixes of
+# https://github.com/nydal91/optiscaler_arm64ec). Pinned like the x64 builds: a newer build is a plugin release.
+OPTISCALER_ARM64EC_ASSET = {
+    "name": "OptiScaler-arm64ec-5685a91.zip",
+    "sha256": "604617673308b125a4798332b5183068a4e35554c0309a1e5b05d4a710a0db28",
+    "version": "10.0.0-arm64ec-5685a91",
+}
+# The proxy names the ARM64EC build answers to (its README).
+ARM64EC_PROXY_NAMES = ("dxgi.dll", "winmm.dll", "version.dll")
+ARM64EC_VARIANT = "arm64ec"
+# OptiScaler 10 loads its x64 XeSS, FidelityFX and D3D12 runtimes from this folder next to the proxy DLL (they run
+# under FEX); keep the folder name's case.
+ARM64EC_RUNTIME_DIR = "OptiScaler"
+ARM64EC_ZIP_FILES = ("OptiScaler.dll", "OptiScaler.ini", "README.md")
+ARM64EC_ZIP_DIRS = (ARM64EC_RUNTIME_DIR + "/", "licenses/")
+# What the runtime folder holds, for a remove that finds neither the game's marker nor ~/fgmod.
+ARM64EC_RUNTIME_NAMES = {
+    "D3D12Core.dll", "libxess.dll", "libxess_dx11.dll", "libxess_fg.dll", "libxell.dll",
+    "amd_fidelityfx_denoiser_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll",
+    "amd_fidelityfx_framegeneration_vk.dll", "amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_loader_vk.dll",
+    "amd_fidelityfx_radiancecache_dx12.dll", "amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_upscaler_vk.dll",
+}
+# Every game's OptiScaler.ini on ARM64. Upscalers stay at auto: this build picks FSR 2.2 on Adreno, where XeSS is slow.
+# GPU spoofing off and no ASI plugins, as the Armada OptiScaler plugin ships it: no fakenvapi or Nukems FG here.
+ARM64EC_INI_OVERRIDES = {
+    "Hotfix.CheckForUpdate": "false",
+    "Menu.UseHQFont": "false",
+    "Spoofing.Dxgi": "false",
+    "Spoofing.Vulkan": "false",
+    "Spoofing.VulkanExtensionSpoofing": "false",
+    "Spoofing.StreamlineSpoofing": "false",
+    "Plugins.LoadAsiPlugins": "false",
+}
+ARM64_UNSUPPORTED_MESSAGE = "Not available on ARM64 (Armada): it needs an AMD GPU or an x86_64 system."
+
+if HOST_ARM64:
+    FSR4_VARIANTS = {
+        ARM64EC_VARIANT: {
+            "label": "OptiScaler ARM64EC (SGSR 2, FSR 2/3, XeSS)",
+            "dir_name": ".",
+            "sha256": "",
+            "source_asset_name": OPTISCALER_ARM64EC_ASSET["name"],
+            "source_version": OPTISCALER_ARM64EC_ASSET["version"],
+            "uses_archive_native": True,
+            "extra_files": [],
+        },
+    }
+    DEFAULT_FSR4_VARIANT = ARM64EC_VARIANT
+
 OPTISCALER_DOWNLOAD_TIMEOUT = 45
 # Seconds a helper command can run, generous for a Deck's SD card. Without a limit a stuck one holds every patch.
 PROCESS_LIST_TIMEOUT = 10
@@ -239,8 +310,8 @@ EXTRACT_TIMEOUT = 900
 OPTISCALER_BASE_CONFIG_OVERRIDES = {"Hotfix.CheckForUpdate": "false"}
 
 # Plugin self-update: the newest release of this plugin on GitHub, installed by Decky's own installer.
-PLUGIN_RELEASES_API = "https://api.github.com/repos/sauliiin/Jedi-ReFrameShade4All/releases?per_page=20"
-PLUGIN_ZIP_RE = re.compile(r"^Jedi-ReFrameShade4All-(\d+(?:\.\d+)+)\.zip$")
+PLUGIN_RELEASES_API = "https://api.github.com/repos/sauliiin/Jedi-ReFrameShade4All-Armada/releases?per_page=20"
+PLUGIN_ZIP_RE = re.compile(r"^Jedi-ReFrameShade4All-Armada-(\d+(?:\.\d+)+)\.zip$")
 PLUGIN_UPDATE_CACHE_SECONDS = 600
 
 # HelixSR (https://github.com/lonewolf0622/HelixSR): NVIDIA's DLSS Model E network on AMD GPUs.
@@ -485,6 +556,34 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 
+# Decky's loader is a PyInstaller bundle whose OpenSSL looks for CA certificates where its build distro keeps them.
+# On Fedora-based systems such as Armada that finds none and every HTTPS request fails, so the system bundle is loaded.
+CA_BUNDLES = (
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+    "/etc/ssl/ca-bundle.pem",
+)
+
+
+def _https_context() -> ssl.SSLContext:
+    context = ssl.create_default_context()
+    if context.cert_store_stats().get("x509_ca"):
+        return context
+    for bundle in CA_BUNDLES:
+        try:
+            context.load_verify_locations(cafile=bundle)
+        except (OSError, ssl.SSLError):
+            continue
+        if context.cert_store_stats().get("x509_ca"):
+            break
+    return context
+
+
+# urlopen calls without their own context go through this opener.
+urllib.request.install_opener(urllib.request.build_opener(urllib.request.HTTPSHandler(context=_https_context())))
+
 
 # Long handlers run on their own thread, so the panel's other calls keep answering. One at a time, as they were on
 # the event loop: they change the same game and engine files. A handler they call just runs in place.
@@ -683,6 +782,8 @@ class _OptiScalerMixin:
                 decky.logger.warning(f"Could not remove old OptiScaler bundle: {cleanup_error}")
 
     def _missing_fgmod_files(self, path: Path) -> list[str]:
+        if HOST_ARM64:
+            return [name for name in self._arm64ec_bundle_files() if not (path / name).exists()]
         required_files = [
             "OptiScaler.dll",
             "OptiScaler.ini",
@@ -885,6 +986,8 @@ class _OptiScalerMixin:
         return variant_id
 
     def _detect_fsr4_variant(self, directory: Path, upscaler_path: Path) -> str | None:
+        if HOST_ARM64:
+            return ARM64EC_VARIANT if (directory / "OptiScaler.ini").exists() else None
         # The combined runtime has the Lite runtime's files plus 4.0.2c's custom folder (and maybe HLX DLSS's).
         if (self._custom_402c_folder(directory) / CUSTOM_UPSCALER_MARKER).exists():
             return COMBINED_VARIANT
@@ -1174,6 +1277,8 @@ class _OptiScalerMixin:
 
     async def extract_static_optiscaler(self, selected_default_variant: str = DEFAULT_FSR4_VARIANT) -> dict:
         """Prepare the shared ~/fgmod bundle with all bundled FSR4 runtime variants."""
+        if HOST_ARM64:
+            return self._extract_arm64ec_optiscaler()
         staging_path = None
         try:
 
@@ -1428,6 +1533,213 @@ class _OptiScalerMixin:
             if staging_path is not None and staging_path.exists():
                 shutil.rmtree(staging_path, ignore_errors=True)
 
+    # ── ARM64 (Armada): the ARM64EC OptiScaler build ─────────────────────────
+    def _arm64ec_bundle_files(self) -> list[str]:
+        return [
+            "OptiScaler.dll",
+            "OptiScaler.ini",
+            INSTALL_MANIFEST_FILENAME,
+            *(f"renames/{name}" for name in PROXY_DLL_BACKUPS),
+            f"{ARM64EC_RUNTIME_DIR}/libxess.dll",
+            f"{ARM64EC_RUNTIME_DIR}/amd_fidelityfx_upscaler_dx12.dll",
+        ]
+
+    def _extract_arm64ec_optiscaler(self) -> dict:
+        """~/fgmod from the pinned ARM64EC build: the proxy (and its renamed copies), its ini and the runtimes folder."""
+        asset = OPTISCALER_ARM64EC_ASSET
+        final_extract_path = Path(decky.HOME) / "fgmod"
+        staging_path = None
+        try:
+            bin_dir = self._ensure_runtime_binaries([asset["name"]])
+            archive = bin_dir / asset["name"]
+            if not archive.is_file():
+                return {"status": "error", "message": f"Could not download {asset['name']}."}
+            self._verify_bundled_asset(archive, asset["sha256"], asset["name"])
+
+            final_extract_path.parent.mkdir(parents=True, exist_ok=True)
+            staging_path = Path(tempfile.mkdtemp(prefix=".fgmod-staging-", dir=str(final_extract_path.parent)))
+            staging_path.chmod(0o755)
+            runtime_files = []
+            with zipfile.ZipFile(archive) as zf:
+                for info in zf.infolist():
+                    name = info.filename
+                    if info.is_dir() or name.startswith("/") or ".." in name.split("/"):
+                        continue
+                    if name not in ARM64EC_ZIP_FILES and not name.startswith(ARM64EC_ZIP_DIRS):
+                        continue
+                    target = staging_path / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(info) as source, open(target, "wb") as destination:
+                        shutil.copyfileobj(source, destination)
+                    if name.startswith(ARM64EC_RUNTIME_DIR + "/"):
+                        runtime_files.append(name)
+
+            if not (staging_path / "OptiScaler.dll").is_file():
+                raise RuntimeError(f"{asset['name']} has no OptiScaler.dll.")
+            if not self._create_renamed_copies(staging_path / "OptiScaler.dll", staging_path / "renames"):
+                raise RuntimeError("Failed to prepare renamed OptiScaler proxies.")
+            ini_file = staging_path / "OptiScaler.ini"
+            if not self._apply_optiscaler_ini_overrides(ini_file, ARM64EC_INI_OVERRIDES):
+                raise RuntimeError("Failed to prepare OptiScaler.ini.")
+            (staging_path / VERSION_FILENAME).write_text(asset["version"], encoding="utf-8")
+            self._write_json_file(self._install_manifest_path(staging_path), {
+                "schema_version": 1,
+                "arch": ARM64EC_VARIANT,
+                "installed_at": datetime.now(timezone.utc).isoformat(),
+                "optiscaler": {
+                    "asset_name": asset["name"],
+                    "version": asset["version"],
+                    "sha256": asset["sha256"],
+                    "source": "pinned",
+                },
+                "runtime_files": sorted(runtime_files),
+                "selected_default_variant": ARM64EC_VARIANT,
+            })
+
+            missing_files = self._missing_fgmod_files(staging_path)
+            if missing_files:
+                raise RuntimeError("Prepared OptiScaler bundle is incomplete; missing: " + ", ".join(missing_files))
+            self._replace_directory_atomically(staging_path, final_extract_path)
+            staging_path = None
+            return {
+                "status": "success",
+                "message": f"Successfully extracted OptiScaler {asset['version']} to ~/fgmod",
+                "version": asset["version"],
+                "selected_default_variant": ARM64EC_VARIANT,
+                "selected_default_variant_label": FSR4_VARIANTS[ARM64EC_VARIANT]["label"],
+            }
+        except Exception as e:
+            decky.logger.error(f"ARM64EC extract failed: {e}")
+            return {"status": "error", "message": f"Extract failed: {e}"}
+        finally:
+            if staging_path is not None and staging_path.exists():
+                shutil.rmtree(staging_path, ignore_errors=True)
+
+    def _arm64ec_runtime_files(self, directory: Path) -> list[str]:
+        """The runtime files (relative to the game folder) this plugin put in: the marker's list, else ~/fgmod's,
+        else the files of the runtimes folder with the names the build ships."""
+        for source in (directory / MARKER_FILENAME, Path(decky.HOME) / "fgmod" / INSTALL_MANIFEST_FILENAME):
+            listed = self._read_json_file(source).get("runtime_files")
+            if isinstance(listed, list) and listed:
+                return [str(name) for name in listed]
+        runtime_dir = directory / ARM64EC_RUNTIME_DIR
+        if not runtime_dir.is_dir():
+            return []
+        return [
+            path.relative_to(directory).as_posix()
+            for path in runtime_dir.rglob("*")
+            if path.is_file() and path.name in ARM64EC_RUNTIME_NAMES
+        ]
+
+    def _arm64ec_patch_directory(self, directory: Path, dll_name: str) -> dict:
+        if dll_name not in ARM64EC_PROXY_NAMES:
+            return {
+                "status": "error",
+                "message": f"{dll_name} doesn't load OptiScaler ARM64EC. Use {', '.join(ARM64EC_PROXY_NAMES)}.",
+            }
+        fgmod_path = Path(decky.HOME) / "fgmod"
+        proxy_source = fgmod_path / "renames" / dll_name
+        if not proxy_source.is_file():
+            return {"status": "error", "message": "OptiScaler bundle missing. Patch again."}
+        manifest = self._load_install_manifest(fgmod_path)
+        runtime_files = [str(name) for name in manifest.get("runtime_files") or []]
+        try:
+            backed_up_proxies = self._backup_preexisting_proxy_files(directory, fgmod_path)
+            if backed_up_proxies:
+                decky.logger.info(f"Backed up pre-existing proxy files: {backed_up_proxies}")
+            # Proxies left by an earlier patch of this folder (another slot or build): only one OptiScaler loads.
+            for filename in (*INJECTOR_FILENAMES, "OptiScaler.log"):
+                path = directory / filename
+                if path.exists() and not self._is_reshade_link(path):
+                    path.unlink()
+
+            destination_dll = directory / dll_name
+            if destination_dll.is_symlink():   # copying onto ReShade's link would overwrite ReShade's own DLL
+                destination_dll.unlink()
+            shutil.copy2(proxy_source, destination_dll)
+
+            target_ini = directory / "OptiScaler.ini"
+            if not target_ini.exists():
+                shutil.copy2(fgmod_path / "OptiScaler.ini", target_ini)
+            self._repair_optiscaler_ini_paths(target_ini)
+            self._apply_optiscaler_ini_overrides(target_ini, ARM64EC_INI_OVERRIDES)
+
+            for relative in runtime_files:
+                source = fgmod_path / relative
+                if not source.is_file():
+                    raise FileNotFoundError(f"OptiScaler runtime missing from ~/fgmod: {relative}. Patch again.")
+                target = directory / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target)
+
+            label = FSR4_VARIANTS[ARM64EC_VARIANT]["label"]
+            return {
+                "status": "success",
+                "message": f"OptiScaler files copied to {directory} using {label}.",
+                "fsr4_variant": ARM64EC_VARIANT,
+                "fsr4_variant_label": label,
+                "fsr4_upscaler_sha256": None,
+                "optiscaler_version": self._fgmod_version(fgmod_path),
+                "runtime_files": runtime_files,
+            }
+        except PermissionError as exc:
+            decky.logger.error(f"ARM64EC patch permission error: {exc}")
+            return {"status": "error", "message": f"Permission error while patching: {exc}"}
+        except Exception as exc:
+            decky.logger.error(f"ARM64EC patch failed: {exc}")
+            return {"status": "error", "message": f"Manual patch failed: {exc}"}
+
+    def _arm64ec_unpatch_directory(self, directory: Path) -> dict:
+        try:
+            removed_files = []
+            for filename in (*INJECTOR_FILENAMES, "OptiScaler.ini", "OptiScaler.log"):
+                path = directory / filename
+                if path.exists() and not self._is_reshade_link(path):
+                    path.unlink()
+                    removed_files.append(filename)
+            for relative in self._arm64ec_runtime_files(directory):
+                path = directory / relative
+                if path.is_file() and not path.is_symlink():
+                    path.unlink()
+                    removed_files.append(relative)
+            runtime_dir = directory / ARM64EC_RUNTIME_DIR
+            if runtime_dir.is_dir() and not runtime_dir.is_symlink():
+                for folder in sorted((p for p in runtime_dir.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+                    try:
+                        folder.rmdir()   # only when nothing else is in it
+                    except OSError:
+                        pass
+                try:
+                    runtime_dir.rmdir()
+                except OSError:
+                    pass
+
+            # This build never sets a game's own DLLs aside: only the proxies it replaced come back.
+            restored_backups = []
+            for dll in PROXY_DLL_BACKUPS:
+                backup = directory / f"{dll}.b"
+                original = directory / dll
+                if self._is_reshade_link(backup):   # ReShade relinks itself
+                    backup.unlink()
+                    continue
+                if backup.exists():
+                    if original.exists():
+                        original.unlink()
+                    shutil.move(backup, original)
+                    restored_backups.append(dll)
+            if restored_backups:
+                decky.logger.info(f"Restored backups: {restored_backups}")
+
+            (directory / MARKER_FILENAME).unlink(missing_ok=True)
+            decky.logger.info(f"ARM64EC OptiScaler removed from {directory}: {removed_files}")
+            return {"status": "success", "message": f"OptiScaler files removed from {directory}"}
+        except PermissionError as exc:
+            decky.logger.error(f"ARM64EC unpatch permission error: {exc}")
+            return {"status": "error", "message": f"Permission error while unpatching: {exc}"}
+        except Exception as exc:
+            decky.logger.error(f"ARM64EC unpatch failed: {exc}")
+            return {"status": "error", "message": f"Manual unpatch failed: {exc}"}
+
     def _remove_fgmod(self) -> None:
         """The unpacked bundle and what half-done installs left next to it. Patched games have their own copies."""
         fgmod_path = Path(decky.HOME) / "fgmod"
@@ -1485,6 +1797,11 @@ class _OptiScalerMixin:
             )
 
         manifest = self._load_install_manifest(path)
+        if HOST_ARM64:
+            return (
+                manifest.get("arch") == ARM64EC_VARIANT
+                and (manifest.get("optiscaler") or {}).get("sha256") == OPTISCALER_ARM64EC_ASSET["sha256"]
+            )
         return (
             (manifest.get("optiscaler") or {}).get("sha256") == OPTISCALER_ARCHIVE_ASSET["sha256"]
             and (manifest.get("optipatcher") or {}).get("sha256") == OPTIPATCHER_ASSET["sha256"]
@@ -1495,7 +1812,7 @@ class _OptiScalerMixin:
     async def check_fgmod_path(self) -> dict:
         path = Path(decky.HOME) / "fgmod"
         # What Patch All puts in a game. ~/fgmod's own version is only the base archive's.
-        version = OPTISCALER_HLX_ASSET["version"]
+        version = OPTISCALER_ARM64EC_ASSET["version"] if HOST_ARM64 else OPTISCALER_HLX_ASSET["version"]
         if not path.exists():
             return {"exists": False, "version": version}
 
@@ -1533,6 +1850,8 @@ class _OptiScalerMixin:
         fsr4_variant: str | None = None,
         allow_managed_support_cleanup: bool = False,
     ) -> dict:
+        if HOST_ARM64:
+            return self._arm64ec_patch_directory(directory, dll_name)
         fgmod_path = Path(decky.HOME) / "fgmod"
         if not fgmod_path.exists():
             return {
@@ -1723,6 +2042,8 @@ class _OptiScalerMixin:
             }
 
     def _manual_unpatch_directory_impl(self, directory: Path) -> dict:
+        if HOST_ARM64:
+            return self._arm64ec_unpatch_directory(directory)
         try:
 
             removed_files = []
@@ -2136,6 +2457,7 @@ class _OptiScalerMixin:
         optiscaler_version: str | None = None,
         fsr4_variant: str | None = None,
         fsr4_upscaler_sha256: str | None = None,
+        runtime_files: list[str] | None = None,
     ) -> None:
         normalized_variant = self._normalize_fsr4_variant(fsr4_variant)
         variant_info = FSR4_VARIANTS[normalized_variant]
@@ -2160,6 +2482,8 @@ class _OptiScalerMixin:
             ],
             "patched_at": datetime.now(timezone.utc).isoformat(),
         }
+        if runtime_files:
+            payload["runtime_files"] = list(runtime_files)
         self._write_json_file(marker_path, payload)
 
     # ── Launch options helpers ────────────────────────────────────────────────
@@ -2358,6 +2682,7 @@ class _OptiScalerMixin:
                 optiscaler_version=result.get("optiscaler_version"),
                 fsr4_variant=result.get("fsr4_variant"),
                 fsr4_upscaler_sha256=result.get("fsr4_upscaler_sha256"),
+                runtime_files=result.get("runtime_files"),
             )
 
             if existing_marker and existing_marker != marker_path:
@@ -2437,11 +2762,15 @@ class _ReShadeMixin:
     def _get_bin_dir(self) -> Path:
         return self._get_plugin_root_dir() / "bin"
 
+    def _host_binaries(self, entries: list) -> list[dict]:
+        """The remote binaries this system uses: an entry with an "arch" is only fetched on that architecture."""
+        return [entry for entry in entries if str(entry.get("arch") or HOST_ARCH) == HOST_ARCH]
+
     def _load_remote_binary_manifest(self) -> list[dict]:
         package_json_path = self._get_plugin_root_dir() / "package.json"
         with open(package_json_path, "r", encoding="utf-8") as package_file:
             package_data = json.load(package_file)
-        return package_data.get("remote_binary", [])
+        return self._host_binaries(package_data.get("remote_binary", []))
 
     def _download_remote_binary(self, entry: dict, destination: Path) -> None:
         temp_destination = destination.with_suffix(destination.suffix + ".part")
@@ -2997,7 +3326,11 @@ class _ReShadeMixin:
             assets_dir = self._get_assets_dir()
             script_path = assets_dir / "reshade-install.sh"
             latest_release = self._resolve_latest_reshade_release(with_addon)
-            self._ensure_runtime_binaries()
+            # On ARM64 only ReShade's own files: the OptiScaler build (190 MB) waits for an OptiScaler patch.
+            self._ensure_runtime_binaries(
+                [entry["name"] for entry in self._load_remote_binary_manifest() if not entry.get("arch")]
+                if HOST_ARM64 else None
+            )
 
             if not script_path.exists():
                 decky.logger.error(f"Install script not found: {script_path}")
@@ -4248,6 +4581,8 @@ class _HelixSRMixin:
         """Installs the newest HelixSR release, unless it's the one installed already. Download, verification,
         extraction and the build run in the background (get_helixsr_status reports progress). The installed
         release stays in use until the newest one has been built."""
+        if HOST_ARM64:
+            return {"status": "error", "message": f"HelixSR: {ARM64_UNSUPPORTED_MESSAGE}"}
         if self._helixsr_download_status().get("active"):
             return {"status": "error", "message": "HelixSR is already being downloaded."}
         if (await asyncio.to_thread(self._helixsr_setup_status))["state"] == "running":
@@ -4474,6 +4809,9 @@ class _LsfgMixin:
         return {"status": "success"}
 
     async def get_lsfg_status(self, appid) -> dict:
+        if HOST_ARM64:
+            return {"status": "success", "supported": False, "renderer_installed": False, "enabled": False,
+                    "target_fps": LSFG_TARGET_FPS_MIN}
         try:
             return await asyncio.to_thread(self._lsfg_status, str(appid))
         except Exception as exc:
@@ -4481,6 +4819,8 @@ class _LsfgMixin:
             return {"status": "error", "message": str(exc)}
 
     async def enable_lsfg(self, appid, target_fps=LSFG_TARGET_FPS_MIN, non_steam: bool = False) -> dict:
+        if HOST_ARM64:
+            return {"status": "error", "message": f"MAKO: {ARM64_UNSUPPORTED_MESSAGE}"}
         try:
             return await asyncio.to_thread(self._lsfg_enable, str(appid), target_fps, non_steam)
         except Exception as exc:
@@ -4495,6 +4835,8 @@ class _LsfgMixin:
             return {"status": "error", "message": str(exc)}
 
     async def get_mako_update_status(self, force: bool = False) -> dict:
+        if HOST_ARM64:
+            return {"status": "success", "update_available": False}
         try:
             return await asyncio.to_thread(self._mako_update_status, bool(force))
         except Exception as exc:
@@ -4503,6 +4845,8 @@ class _LsfgMixin:
             return {"status": "error", "message": str(exc), "update_available": False}
 
     async def update_mako_renderer(self) -> dict:
+        if HOST_ARM64:
+            return {"status": "error", "message": f"MAKO: {ARM64_UNSUPPORTED_MESSAGE}"}
         try:
             return await asyncio.to_thread(self._mako_update)
         except Exception as exc:
@@ -4518,6 +4862,8 @@ class _LsfgMixin:
             return {"status": "error", "message": str(exc)}
 
     def _lsfg_on_load(self) -> None:
+        if HOST_ARM64:
+            return
         install, _, wrapper, _ = self._lsfg_services()
         repair = wrapper.repair()
         if not repair.get("success"):
@@ -4526,6 +4872,8 @@ class _LsfgMixin:
         install.refresh_config()
 
     def _lsfg_on_uninstall(self) -> None:
+        if HOST_ARM64:
+            return
         install, _, wrapper, _ = self._lsfg_services()
         # A passthrough wrapper keeps launch options that still name ~/.jedi-lsfg working.
         result = wrapper.neutralize()
@@ -4566,10 +4914,21 @@ class Plugin(_OptiScalerMixin, _ReShadeMixin, _HelixSRMixin, _LsfgMixin):
             await asyncio.to_thread(self._lsfg_on_load)
         except Exception as exc:
             decky.logger.error(f"[LSFG] load failed: {exc}")
-        decky.logger.info("Jedi ReFrameShade4All loaded")
+        decky.logger.info(f"Jedi ReFrameShade4All Armada loaded (host {HOST_ARCH}, Armada: {HOST_ARMADA})")
 
     async def _unload(self):
         decky.logger.info("Jedi ReFrameShade4All unloaded")
+
+    async def get_host_info(self) -> dict:
+        """What this system runs: on ARM64 the panel hides what needs an AMD GPU or x86_64."""
+        return {
+            "status": "success",
+            "arch": HOST_ARCH,
+            "arm64": HOST_ARM64,
+            "armada": HOST_ARMADA,
+            "launch_wrapper": ARMADA_LAUNCH_WRAPPER if HOST_ARMADA else "",
+            "optiscaler_version": OPTISCALER_ARM64EC_ASSET["version"] if HOST_ARM64 else OPTISCALER_HLX_ASSET["version"],
+        }
 
     async def _uninstall(self):
         try:
@@ -4742,6 +5101,8 @@ class Plugin(_OptiScalerMixin, _ReShadeMixin, _HelixSRMixin, _LsfgMixin):
         return sorted({d.resolve(): d for d in found}.values())
 
     async def get_cachyos_fsr4_status(self, appid) -> dict:
+        if HOST_ARM64:
+            return {"status": "success", "supported": False, "message": ARM64_UNSUPPORTED_MESSAGE}
         try:
             tool = self._compat_tool_for_app(str(appid))
             found = self._compat_tool_vdf(tool) if tool else None
@@ -4771,6 +5132,8 @@ class Plugin(_OptiScalerMixin, _ReShadeMixin, _HelixSRMixin, _LsfgMixin):
     @_worker
     async def prepare_cachyos_fsr4_lite(self) -> dict:
         """Copy the FSR 4.1.2 Lite amdxcffx64.dll to ~/fgmod-proton-fsr4 for PROTON_FSR4_UPGRADE=<path>."""
+        if HOST_ARM64:
+            return {"status": "error", "message": f"FSR 4.1.2 Lite: {ARM64_UNSUPPORTED_MESSAGE}"}
         self._lite_progress = {"active": True, "lines": ["Preparing FSR 4.1.2 Lite..."], "path": None, "total": None}
         try:
             name = FSR4_LITE_412_ASSET["name"]
@@ -5006,10 +5369,14 @@ class Plugin(_OptiScalerMixin, _ReShadeMixin, _HelixSRMixin, _LsfgMixin):
                 "updated": current is not None, "previous_tool_name": current.name if current else None}
 
     async def install_proton_lite(self) -> dict:
+        if HOST_ARM64:
+            return {"status": "error", "message": f"Proton-CachyOS FSR4: {ARM64_UNSUPPORTED_MESSAGE}"}
         return await self._install_proton_with_progress(latest=False)
 
     async def install_proton_latest(self) -> dict:
         """Proton-CachyOS Latest for the Proton-CachyOS FSR4 toggle: downloads only when the copy is older."""
+        if HOST_ARM64:
+            return {"status": "error", "message": f"Proton-CachyOS FSR4: {ARM64_UNSUPPORTED_MESSAGE}"}
         return await self._install_proton_with_progress(latest=True)
 
     async def _install_proton_with_progress(self, latest: bool) -> dict:
@@ -5186,7 +5553,7 @@ class Plugin(_OptiScalerMixin, _ReShadeMixin, _HelixSRMixin, _LsfgMixin):
             return {"status": "success", "installed_version": installed, "latest_version": None, "update_available": False}
         return {
             "status": "success",
-            "plugin_name": getattr(decky, "DECKY_PLUGIN_NAME", "") or "Jedi-ReFrameShade4All",
+            "plugin_name": getattr(decky, "DECKY_PLUGIN_NAME", "") or "Jedi-ReFrameShade4All-Armada",
             "installed_version": installed,
             "latest_version": latest["version"],
             "update_available": self._is_update_available(installed, latest["version"]),
@@ -5231,7 +5598,7 @@ class Plugin(_OptiScalerMixin, _ReShadeMixin, _HelixSRMixin, _LsfgMixin):
             if blocked:
                 raise RuntimeError("Can't write " + ", ".join(blocked) + ". Install the update from Decky's settings instead.")
             package = json.loads(files.get(plugin_dir / "package.json") or (plugin_dir / "package.json").read_bytes())
-            binaries = package.get("remote_binary") or []
+            binaries = self._host_binaries(package.get("remote_binary") or [])
             self._remove_obsolete_plugin_files(plugin_dir, release_files | {plugin_dir / "bin" / b["name"] for b in binaries})
             self._fetch_remote_binaries(plugin_dir / "bin", binaries)
             # main.py last: if anything fails before it, the plugin that runs is still the old one.
@@ -5310,7 +5677,7 @@ class Plugin(_OptiScalerMixin, _ReShadeMixin, _HelixSRMixin, _LsfgMixin):
             decky.logger.info(f"[JediReFrameShade] plugin updated {installed} -> {latest['version']}: {changed}")
             return {
                 "status": "success",
-                "plugin_name": getattr(decky, "DECKY_PLUGIN_NAME", "") or "Jedi-ReFrameShade4All",
+                "plugin_name": getattr(decky, "DECKY_PLUGIN_NAME", "") or "Jedi-ReFrameShade4All-Armada",
                 "version": latest["version"],
             }
         except Exception as exc:
@@ -5388,7 +5755,7 @@ class Plugin(_OptiScalerMixin, _ReShadeMixin, _HelixSRMixin, _LsfgMixin):
                 "name": game["name"],
                 "target_dir": pr.get("target_dir") or (str(target_dir) if target_dir else None),
                 "launch_options": launch_options,
-                "message": f"Patched {game['name']}: Frame Generation and ReShade.",
+                "message": f"Patched {game['name']}: {'OptiScaler ARM64EC' if HOST_ARM64 else 'Frame Generation'} and ReShade.",
             }
         except Exception as exc:
             decky.logger.error(f"[JediReFrameShade] patch_all_game failed for {appid}: {exc}")
@@ -5415,7 +5782,11 @@ class Plugin(_OptiScalerMixin, _ReShadeMixin, _HelixSRMixin, _LsfgMixin):
                 reshade_dirs.append(directory)
             if not recursive:
                 break
-            dirnames[:] = [d for d in dirnames if d not in ("D3D12_Optiscaler", "ReShade_shaders", HELIXSR_GAME_SUBDIR)]
+            dirnames[:] = [
+                d for d in dirnames
+                if d not in ("D3D12_Optiscaler", "ReShade_shaders", HELIXSR_GAME_SUBDIR)
+                and not (HOST_ARM64 and d == ARM64EC_RUNTIME_DIR)
+            ]
         return opti_dirs, reshade_dirs
 
     def _is_reshade_dll_copy(self, path: Path) -> bool:

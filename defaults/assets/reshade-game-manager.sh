@@ -9,6 +9,21 @@ log_message() {
     echo "[DEBUG] $1" >&2
 }
 
+# Stands in for `file` where it isn't installed (Armada): reads the machine field of the PE header and prints
+# what `file` would, for the cases the detection below matches. Prints nothing for anything else.
+pe_machine_info() {
+    local exe="$1" offset machine
+    offset=$(od -An -t u4 -j 60 -N 4 "$exe" 2>/dev/null | tr -d ' ')
+    [[ "$offset" =~ ^[0-9]+$ ]] || return 0
+    [[ "$(od -An -c -j "$offset" -N 2 "$exe" 2>/dev/null | tr -d ' ')" == "PE" ]] || return 0
+    machine=$(od -An -t x2 -j $((offset + 4)) -N 2 "$exe" 2>/dev/null | tr -d ' ')
+    case "$machine" in
+        8664) echo "PE32+ executable (x86-64)" ;;
+        aa64) echo "PE32+ executable (Aarch64)" ;;
+        014c) echo "PE32 executable (Intel i386)" ;;
+    esac
+}
+
 # Enhanced function to detect game architecture and API with improved patterns
 detect_game_arch_and_api_enhanced() {
     local game_path="$1"
@@ -167,7 +182,11 @@ detect_game_arch_and_api_enhanced() {
         
         # Check architecture of the selected executable - FIXED VARIABLE SCOPE
         local file_info
-        file_info=$(file "$best_exe" 2>/dev/null)
+        if command -v file &> /dev/null; then
+            file_info=$(file "$best_exe" 2>/dev/null)
+        else
+            file_info=$(pe_machine_info "$best_exe")
+        fi
         log_message "File info for selected executable: $file_info"
         
         # FIXED: Reset variables to ensure clean state
