@@ -1,7 +1,7 @@
 {
   "name": "jedi-reframeshade4all-armada-decky",
-  "version": "2.0.0",
-  "description": "OptiScaler ARM64EC upscaling (SGSR 2, FSR 2/3, XeSS) + ReShade (with addons) for Decky on Armada (ARM64).",
+  "version": "2.1.0",
+  "description": "OptiScaler ARM64EC upscaling (SGSR 2, FSR 2/3, XeSS, HLX FSR 4) + Lossless Scaling frame generation + ReShade (with addons) for Decky on Armada (ARM64).",
   "type": "module",
   "repository": {
     "type": "git",
@@ -128,6 +128,12 @@
       "name": "advanced_autohdr_effect.tar.gz",
       "url": "https://github.com/itsOwen/LetMeReShade/releases/download/LetMeReShade_Binaries/advanced_autohdr_effect.tar.gz",
       "sha256hash": "97a0594baaa0ac780a15f0cbeb5535fe0bea269015084132a2510966fc25fc5c"
+    },
+    {
+      "sha256hash": "2e84f8d1a1dd0344474846f6252d6f948f72caaaeab3cd316c04254be05a9949",
+      "url": "https://github.com/Janleyx/decky-lsfg-vk-for-Ayn-Odin-2/releases/download/arm64-layer-3e89e54/liblsfg-vk-arm64.so",
+      "name": "liblsfg-vk-arm64.so",
+      "arch": "aarch64"
     }
   ]
 }

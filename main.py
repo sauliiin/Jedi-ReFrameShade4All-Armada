@@ -11,6 +11,7 @@ import zipfile
 import json
 import shutil
 import re
+import struct
 import filecmp
 import hashlib
 import tempfile
@@ -231,9 +232,24 @@ VARIANT_EXTRA_FILENAMES = sorted(
 # Armada (https://github.com/armada-os/armada) and other native ARM64 hosts run games on Proton ARM64: Wine ARM64EC,
 # FEX for the game's x64 code, Turnip on an Adreno GPU. The x64 OptiScaler builds don't hook its ARM64EC system DLLs,
 # FSR 4 needs an AMD GPU and MAKO Renderer is x86_64 only, so there OptiScaler is an ARM64EC build (SGSR 1/2, FSR 2/3,
-# XeSS) and the AMD and x86_64 extras are off.
-ARMADA_MARKERS = ("/usr/lib/armada/version", "/usr/libexec/armada/armada-game-launch")
+# XeSS, plus HelixSR's HLX FSR 4), frame generation is lsfg-vk's ARM64 layer, and the AMD and x86_64 extras are off.
+ARMADA_MARKERS = (
+    "/usr/lib/armada/version", "/usr/libexec/armada/armada-game-launch", "/usr/libexec/armada/device-env",
+)
 ARMADA_LAUNCH_WRAPPER = "/usr/libexec/armada/armada-game-launch"
+ELF_MACHINE_AARCH64 = 183
+
+
+def _pid1_is_aarch64() -> bool:
+    """The host's init binary: FEX can't make it look like x86_64."""
+    try:
+        with open("/proc/1/exe", "rb") as init:
+            header = init.read(20)
+    except OSError:
+        return False
+    if len(header) < 20 or header[:4] != b"\x7fELF":
+        return False
+    return int.from_bytes(header[18:20], "little" if header[5] == 1 else "big") == ELF_MACHINE_AARCH64
 
 
 def _detect_arm64_host() -> bool:
@@ -243,7 +259,7 @@ def _detect_arm64_host() -> bool:
     # Decky running under FEX reports x86_64, so Armada's own files are checked first.
     if any(os.path.exists(path) for path in ARMADA_MARKERS):
         return True
-    return os.uname().machine.lower() in ("aarch64", "arm64")
+    return os.uname().machine.lower() in ("aarch64", "arm64") or _pid1_is_aarch64()
 
 
 HOST_ARM64 = _detect_arm64_host()
@@ -271,11 +287,14 @@ ARM64EC_RUNTIME_NAMES = {
     "amd_fidelityfx_denoiser_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll",
     "amd_fidelityfx_framegeneration_vk.dll", "amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_loader_vk.dll",
     "amd_fidelityfx_radiancecache_dx12.dll", "amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_upscaler_vk.dll",
+    "hlx_fsr4.ini",
 }
 # Every game's OptiScaler.ini on ARM64. Upscalers stay at auto: this build picks FSR 2.2 on Adreno, where XeSS is slow.
 # GPU spoofing off and no ASI plugins, as the Armada OptiScaler plugin ships it: no fakenvapi or Nukems FG here.
 ARM64EC_INI_OVERRIDES = {
     "Hotfix.CheckForUpdate": "false",
+    # Insert opens OptiScaler's menu; Home stays ReShade's (KeyOverlay=36 in its ini).
+    "Menu.ShortcutKey": "0x2D",
     "Menu.UseHQFont": "false",
     "Spoofing.Dxgi": "false",
     "Spoofing.Vulkan": "false",
@@ -284,6 +303,38 @@ ARM64EC_INI_OVERRIDES = {
     "Plugins.LoadAsiPlugins": "false",
 }
 ARM64_UNSUPPORTED_MESSAGE = "Not available on ARM64 (Armada): it needs an AMD GPU or an x86_64 system."
+
+# HLX FSR 4 (HelixSR, free, by lonewolf0622): AMD's FSR 4.1.2 network on HelixSR's own compute shaders, so it doesn't
+# need AMD's driver or the cooperative matrix Proton's FSR 4 upgrade needs (Turnip has none). OptiScaler lists it as
+# a custom upscaler. HelixSR's release zip is 295 MB: only these files are read out of it (HTTP range requests),
+# each checked against its SHA256. It is experimental on Adreno; when it can't be fetched, OptiScaler installs without it.
+HELIXSR_ARM_VERSION = "3.4.1"
+HELIXSR_ARM_ZIP_URL = f"https://github.com/lonewolf0622/HelixSR/releases/download/v{HELIXSR_ARM_VERSION}/HelixSR-{HELIXSR_ARM_VERSION}.zip"
+HELIXSR_ARM_CACHE_DIRNAME = f"helixsr-{HELIXSR_ARM_VERSION}"
+_HLX_ZIP_ROOT = f"HelixSR-{HELIXSR_ARM_VERSION}/"
+_HLX_ZIP_CUSTOM = _HLX_ZIP_ROOT + "helixsr-scaler/OptiScaler/custom/"
+_HLX_FGMOD_CUSTOM = f"{ARM64EC_RUNTIME_DIR}/custom/HLX FSR 4/"
+# (member of HelixSR's zip, path in ~/fgmod and in the game, SHA256). "HLX FSR 4 Full" is the DX12 build with its
+# shaders inside (HelixSR's own "HLX FSR 4" DX12 folder needs its setup to build them).
+HELIXSR_ARM_FILES = (
+    (_HLX_ZIP_CUSTOM + "HLX FSR 4 Full/ffx/amd_fidelityfx_upscaler_dx12.dll", _HLX_FGMOD_CUSTOM + "ffx/amd_fidelityfx_upscaler_dx12.dll",
+     "31d59a0f95bcdaf268d2f37ed6885c05037ad07b4d07131bb29835365d70fc57"),
+    (_HLX_ZIP_CUSTOM + "HLX FSR 4 Full/ffx/hlx_fsr4.ini", _HLX_FGMOD_CUSTOM + "ffx/hlx_fsr4.ini",
+     "d78dc1d929ed10b0d3fb2c9a9c5f8e420a9339a0f4fd5c261720eb49b392cab7"),
+    (_HLX_ZIP_CUSTOM + "HLX FSR 4/ffx_vk/amd_fidelityfx_upscaler_vk.dll", _HLX_FGMOD_CUSTOM + "ffx_vk/amd_fidelityfx_upscaler_vk.dll",
+     "1e9d28c3f191ba19b0232027f0d8d3a20a057b0cec5b8dd1ea6d3f523488005c"),
+    (_HLX_ZIP_ROOT + "LICENSE", "licenses/HelixSR/LICENSE",
+     "8898ab9d1ae5e59f5e222aca87e6a30bb073e0b927fe0971dd20c49b79fb81e6"),
+    (_HLX_ZIP_ROOT + "THIRD_PARTY_NOTICES.md", "licenses/HelixSR/THIRD_PARTY_NOTICES.md",
+     "9b6481e2a7ae58f2d54c7015ecb253c6ec21f2f9e10ad59e9de279323a7f8f7b"),
+)
+REMOTE_ZIP_TAIL_BYTES = 65557            # end of central directory record plus the longest zip comment
+REMOTE_ZIP_MAX_DIRECTORY = 16 * 1024 * 1024
+REMOTE_ZIP_MAX_MEMBER = 256 * 1024 * 1024
+
+# Frame generation on ARM64: lsfg-vk's layer built for aarch64 (MIT; github.com/Janleyx/decky-lsfg-vk-for-Ayn-Odin-2,
+# the build Armada's decky-lsfg-vk ships), in package.json's remote binaries.
+LSFG_ARM_LIB_NAME = "liblsfg-vk-arm64.so"
 
 if HOST_ARM64:
     FSR4_VARIANTS = {
@@ -637,7 +688,10 @@ class _OptiScalerMixin:
             if source_file.exists():
                 for rename_file in rename_files:
                     dest_file = renames_dir / rename_file
-                    shutil.copy2(source_file, dest_file)
+                    if HOST_ARM64:
+                        self._copy_contents(source_file, dest_file)
+                    else:
+                        shutil.copy2(source_file, dest_file)
                 return True
             else:
                 decky.logger.error(f"Source file {source_file} does not exist")
@@ -1544,6 +1598,198 @@ class _OptiScalerMixin:
             f"{ARM64EC_RUNTIME_DIR}/amd_fidelityfx_upscaler_dx12.dll",
         ]
 
+    @staticmethod
+    def _copy_contents(source: Path, target: Path) -> None:
+        """Contents and mode bits only: FEX (Armada) can refuse copying the rest of a file's metadata, as copy2 does."""
+        shutil.copyfile(source, target)
+        try:
+            os.chmod(target, source.stat().st_mode & 0o777)
+        except OSError:
+            pass
+
+    def _http_range(self, url: str, spec: str, destination: Path, limit: int) -> str:
+        """Writes the bytes `spec` ("first-last") of url to destination and returns the answer's Content-Range. Only a partial answer (206) counts: a server that ignores Range sends the whole file."""
+        errors = []
+        request = urllib.request.Request(
+            url, headers={"Range": f"bytes={spec}", "User-Agent": "Decky-Framegen", "Accept-Encoding": "identity"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=OPTISCALER_DOWNLOAD_TIMEOUT) as response:
+                if response.status != 206:
+                    raise ValueError(f"HTTP {response.status} instead of a partial answer")
+                written = 0
+                with open(destination, "wb") as out_file:
+                    while True:
+                        chunk = response.read(1 << 20)
+                        if not chunk:
+                            break
+                        written += len(chunk)
+                        if written > limit:
+                            raise ValueError("the server sent more than was asked")
+                        out_file.write(chunk)
+                return response.headers.get("Content-Range", "")
+        except ValueError:
+            raise
+        except Exception as urllib_error:
+            errors.append(f"urllib: {urllib_error}")
+        if shutil.which("curl"):
+            headers = destination.with_name(destination.name + ".headers")
+            try:
+                result = subprocess.run(
+                    ["curl", "-fsSL", "--max-filesize", str(limit), "-r", spec, "-D", str(headers),
+                     "-o", str(destination), "-w", "%{http_code}", url],
+                    capture_output=True, text=True, check=False, timeout=DOWNLOAD_FALLBACK_TIMEOUT,
+                )
+                if result.returncode == 0 and result.stdout.strip() == "206":
+                    found = re.findall(r"^content-range:\s*(.+?)\s*$", headers.read_text(errors="replace"), re.I | re.M)
+                    if destination.stat().st_size <= limit:
+                        return found[-1] if found else ""
+                errors.append(f"curl: HTTP {result.stdout.strip() or '?'} {result.stderr.strip()}".strip())
+            except (OSError, subprocess.TimeoutExpired) as curl_error:
+                errors.append(f"curl: {curl_error}")
+            finally:
+                headers.unlink(missing_ok=True)
+        else:
+            errors.append("curl not installed")
+        raise RuntimeError("; ".join(errors))
+
+    def _remote_zip_extract(self, url: str, wanted: dict, work_dir: Path) -> None:
+        """Writes the zip members named in wanted ({member: destination}) of the zip at url, reading only the
+        central directory and those members through range requests."""
+        # The size first: GitHub's release CDN refuses suffix ranges ("bytes=-N") with 501.
+        tail_path = work_dir / ".zip-tail"
+        content_range = self._http_range(url, "0-0", tail_path, 1)
+        match = re.fullmatch(r"bytes 0-0/(\d+)", content_range.strip())
+        if not match:
+            raise RuntimeError(f"unexpected Content-Range: {content_range!r}")
+        total = int(match.group(1))
+        tail_start = max(total - REMOTE_ZIP_TAIL_BYTES, 0)
+        self._http_range(url, f"{tail_start}-{total - 1}", tail_path, total - tail_start)
+        tail = tail_path.read_bytes()
+        if len(tail) != total - tail_start:
+            raise RuntimeError("the end of the zip came back incomplete")
+        eocd = tail.rfind(b"PK\x05\x06")
+        if eocd < 0 or len(tail) - eocd < 22:
+            raise RuntimeError("the zip's end of central directory wasn't found")
+        entry_count, directory_size, directory_offset = struct.unpack("<HII", tail[eocd + 10:eocd + 20])
+        if 0xFFFF == entry_count or 0xFFFFFFFF in (directory_size, directory_offset):
+            raise RuntimeError("ZIP64 archives aren't supported")
+        if directory_size > REMOTE_ZIP_MAX_DIRECTORY:
+            raise RuntimeError("the zip's central directory is too large")
+        if directory_offset >= tail_start and directory_offset + directory_size <= tail_start + eocd:
+            directory = tail[directory_offset - tail_start:directory_offset - tail_start + directory_size]
+        else:
+            directory_path = work_dir / ".zip-directory"
+            self._http_range(url, f"{directory_offset}-{directory_offset + directory_size - 1}", directory_path, directory_size)
+            directory = directory_path.read_bytes()
+
+        entries = {}
+        position = 0
+        while position + 46 <= len(directory) and directory[position:position + 4] == b"PK\x01\x02":
+            flags, method = struct.unpack("<HH", directory[position + 8:position + 12])
+            crc, compressed, size, name_length, extra_length, comment_length = struct.unpack(
+                "<IIIHHH", directory[position + 16:position + 34])
+            local_offset, = struct.unpack("<I", directory[position + 42:position + 46])
+            raw_name = directory[position + 46:position + 46 + name_length]
+            name = raw_name.decode("utf-8" if flags & 0x800 else "cp437", errors="replace")
+            entries[name] = (flags, method, crc, compressed, size, local_offset)
+            position += 46 + name_length + extra_length + comment_length
+
+        for member, destination in wanted.items():
+            if member not in entries:
+                raise RuntimeError(f"{member} isn't in the zip")
+            flags, method, crc, compressed, size, local_offset = entries[member]
+            if flags & 0x1:
+                raise RuntimeError(f"{member} is encrypted")
+            if method not in (0, 8):
+                raise RuntimeError(f"{member} uses an unsupported compression method ({method})")
+            if 0xFFFFFFFF in (compressed, size, local_offset) or size > REMOTE_ZIP_MAX_MEMBER:
+                raise RuntimeError(f"{member} is too large")
+            header_path = work_dir / ".zip-header"
+            self._http_range(url, f"{local_offset}-{local_offset + 29}", header_path, 30)
+            header = header_path.read_bytes()
+            if len(header) != 30 or header[:4] != b"PK\x03\x04":
+                raise RuntimeError(f"{member}'s local header wasn't found")
+            name_length, extra_length = struct.unpack("<HH", header[26:30])
+            data_start = local_offset + 30 + name_length + extra_length
+            packed_path = work_dir / ".zip-member"
+            if compressed:
+                self._http_range(url, f"{data_start}-{data_start + compressed - 1}", packed_path, compressed)
+            else:
+                packed_path.write_bytes(b"")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            inflater = zlib.decompressobj(-15) if method == 8 else None
+            checksum = 0
+            written = 0
+            with open(packed_path, "rb") as packed, open(destination, "wb") as out_file:
+                while True:
+                    chunk = packed.read(1 << 20)
+                    if not chunk:
+                        break
+                    data = inflater.decompress(chunk, (1 << 24)) if inflater else chunk
+                    while True:
+                        written += len(data)
+                        if written > size:
+                            raise RuntimeError(f"{member} is larger than the zip says")
+                        checksum = zlib.crc32(data, checksum)
+                        out_file.write(data)
+                        if not inflater or not inflater.unconsumed_tail:
+                            break
+                        data = inflater.decompress(inflater.unconsumed_tail, (1 << 24))
+                if inflater:
+                    data = inflater.flush()
+                    written += len(data)
+                    checksum = zlib.crc32(data, checksum)
+                    out_file.write(data)
+            if written != size or checksum != crc:
+                raise RuntimeError(f"{member} didn't unpack correctly")
+
+    _hlx_failed_at = 0.0
+
+    def _hlx_fsr4_cache(self) -> Path | None:
+        """HLX FSR 4's files in bin/helixsr-<version>/, read out of HelixSR's release zip the first time.
+        None when they can't be fetched; that is tried again ten minutes later."""
+        cache_dir = self._get_bin_dir() / HELIXSR_ARM_CACHE_DIRNAME
+        missing = {}
+        for member, relative, sha256 in HELIXSR_ARM_FILES:
+            cached = cache_dir / relative
+            if not (cached.is_file() and self._file_sha256(cached) == sha256):
+                missing[member] = (relative, sha256)
+        if not missing:
+            return cache_dir
+        if time.time() - _OptiScalerMixin._hlx_failed_at < 600:
+            return None
+        cache_dir.parent.mkdir(parents=True, exist_ok=True)
+        work_dir = Path(tempfile.mkdtemp(prefix=".helixsr-", dir=str(cache_dir.parent)))
+        try:
+            fetched = {member: work_dir / "files" / relative for member, (relative, _) in missing.items()}
+            self._remote_zip_extract(HELIXSR_ARM_ZIP_URL, fetched, work_dir)
+            for member, (relative, sha256) in missing.items():
+                if self._file_sha256(fetched[member]) != sha256:
+                    raise RuntimeError(f"{relative} doesn't match its SHA256")
+            for member, (relative, _) in missing.items():
+                (cache_dir / relative).parent.mkdir(parents=True, exist_ok=True)
+                os.replace(fetched[member], cache_dir / relative)
+            decky.logger.info(f"HLX FSR 4 (HelixSR {HELIXSR_ARM_VERSION}) fetched into {cache_dir}")
+            return cache_dir
+        except Exception as exc:
+            _OptiScalerMixin._hlx_failed_at = time.time()
+            decky.logger.warning(f"HLX FSR 4 not available, OptiScaler goes in without it: {exc}")
+            return None
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+    def _add_hlx_fsr4(self, bundle: Path) -> list[str]:
+        """Copies HLX FSR 4 (and HelixSR's license) into an OptiScaler bundle. Returns the files that games get."""
+        cache_dir = self._hlx_fsr4_cache()
+        if cache_dir is None:
+            return []
+        for _, relative, _ in HELIXSR_ARM_FILES:
+            target = bundle / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            self._copy_contents(cache_dir / relative, target)
+        return [relative for _, relative, _ in HELIXSR_ARM_FILES if relative.startswith(ARM64EC_RUNTIME_DIR + "/")]
+
     def _extract_arm64ec_optiscaler(self) -> dict:
         """~/fgmod from the pinned ARM64EC build: the proxy (and its renamed copies), its ini and the runtimes folder."""
         asset = OPTISCALER_ARM64EC_ASSET
@@ -1576,6 +1822,8 @@ class _OptiScalerMixin:
 
             if not (staging_path / "OptiScaler.dll").is_file():
                 raise RuntimeError(f"{asset['name']} has no OptiScaler.dll.")
+            hlx_files = self._add_hlx_fsr4(staging_path)
+            runtime_files.extend(hlx_files)
             if not self._create_renamed_copies(staging_path / "OptiScaler.dll", staging_path / "renames"):
                 raise RuntimeError("Failed to prepare renamed OptiScaler proxies.")
             ini_file = staging_path / "OptiScaler.ini"
@@ -1593,6 +1841,7 @@ class _OptiScalerMixin:
                     "source": "pinned",
                 },
                 "runtime_files": sorted(runtime_files),
+                "hlx_fsr4": {"version": HELIXSR_ARM_VERSION} if hlx_files else {},
                 "selected_default_variant": ARM64EC_VARIANT,
             })
 
@@ -1643,6 +1892,13 @@ class _OptiScalerMixin:
             return {"status": "error", "message": "OptiScaler bundle missing. Patch again."}
         manifest = self._load_install_manifest(fgmod_path)
         runtime_files = [str(name) for name in manifest.get("runtime_files") or []]
+        if (manifest.get("hlx_fsr4") or {}).get("version") != HELIXSR_ARM_VERSION:
+            # HLX FSR 4 couldn't be fetched when ~/fgmod was unpacked: it's added now when it can be.
+            hlx_files = self._add_hlx_fsr4(fgmod_path)
+            if hlx_files:
+                runtime_files = sorted(set(runtime_files) | set(hlx_files))
+                manifest.update(runtime_files=runtime_files, hlx_fsr4={"version": HELIXSR_ARM_VERSION})
+                self._write_json_file(self._install_manifest_path(fgmod_path), manifest)
         try:
             backed_up_proxies = self._backup_preexisting_proxy_files(directory, fgmod_path)
             if backed_up_proxies:
@@ -1656,11 +1912,11 @@ class _OptiScalerMixin:
             destination_dll = directory / dll_name
             if destination_dll.is_symlink():   # copying onto ReShade's link would overwrite ReShade's own DLL
                 destination_dll.unlink()
-            shutil.copy2(proxy_source, destination_dll)
+            self._copy_contents(proxy_source, destination_dll)
 
             target_ini = directory / "OptiScaler.ini"
             if not target_ini.exists():
-                shutil.copy2(fgmod_path / "OptiScaler.ini", target_ini)
+                self._copy_contents(fgmod_path / "OptiScaler.ini", target_ini)
             self._repair_optiscaler_ini_paths(target_ini)
             self._apply_optiscaler_ini_overrides(target_ini, ARM64EC_INI_OVERRIDES)
 
@@ -1670,7 +1926,7 @@ class _OptiScalerMixin:
                     raise FileNotFoundError(f"OptiScaler runtime missing from ~/fgmod: {relative}. Patch again.")
                 target = directory / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, target)
+                self._copy_contents(source, target)
 
             label = FSR4_VARIANTS[ARM64EC_VARIANT]["label"]
             return {
@@ -4651,10 +4907,12 @@ from lsfg_vk.installation import InstallationService as LsfgInstallationService
 from lsfg_vk.runtime_service import RuntimeService as LsfgRuntimeService
 from lsfg_vk.steam_service import SteamService as LsfgSteamService
 from lsfg_vk.wrapper_service import WrapperService as LsfgWrapperService
+from lsfg_vk.arm_layer import ArmLayerService as LsfgArmLayerService
 
 
 class _LsfgMixin:
     """MAKO FG frame generation through MAKO Renderer, one target FPS per game (the panel calls it MAKO).
+    On ARM64 (Armada) it is lsfg-vk's aarch64 layer with Lossless.dll instead, one multiplier per game (arm_layer.py).
 
     The game's launch options get `~/.jedi-lsfg` before `%command%` (set by the frontend);
     that wrapper picks the game's MAKO profile from ~/.config/jedi-lsfg-vk/conf.toml.
@@ -4664,6 +4922,50 @@ class _LsfgMixin:
     """
 
     _mako_release_cache = None
+
+    # ----- ARM64 (Armada): lsfg-vk's aarch64 layer with Lossless.dll instead of MAKO -----
+
+    def _lsfg_arm(self) -> LsfgArmLayerService:
+        if getattr(self, "_lsfg_arm_service", None) is None:
+            self._lsfg_arm_service = LsfgArmLayerService()
+        return self._lsfg_arm_service
+
+    def _lsfg_arm_ensure_layer(self) -> None:
+        arm = self._lsfg_arm()
+        bin_dir = self._ensure_runtime_binaries([LSFG_ARM_LIB_NAME])
+        source = bin_dir / LSFG_ARM_LIB_NAME
+        if not source.is_file():
+            raise RuntimeError(f"Could not download {LSFG_ARM_LIB_NAME}.")
+        if arm.layer_installed() and self._file_sha256(arm.lib_path) == self._file_sha256(source):
+            return
+        arm.install_layer(source)
+
+    def _lsfg_arm_status(self, appid: str) -> dict:
+        arm = self._lsfg_arm()
+        status = arm.status(appid)
+        return {
+            "status": "success",
+            "supported": True,
+            "mode": "lsfg",
+            "renderer_installed": status["layer_installed"],
+            "enabled": status["enabled"],
+            "target_fps": status["multiplier"],
+            "multiplier": status["multiplier"],
+            "lossless_dll": arm.lossless_dll(self._steam_library_paths()),
+        }
+
+    def _lsfg_arm_enable(self, appid: str, multiplier, non_steam: bool) -> dict:
+        arm = self._lsfg_arm()
+        dll = arm.lossless_dll(self._steam_library_paths())
+        if not dll:
+            raise RuntimeError(
+                "Lossless.dll not found: install Lossless Scaling from Steam (paid) first. "
+                "Its frame generation shaders come from that DLL."
+            )
+        self._lsfg_arm_ensure_layer()
+        entry = arm.enable(appid, multiplier, non_steam, dll)
+        return {"status": "success", "target_fps": entry["multiplier"], "multiplier": entry["multiplier"],
+                "wrapper": arm.WRAPPER_TOKEN}
 
     def _lsfg_services(self):
         if getattr(self, "_lsfg_install", None) is None:
@@ -4809,19 +5111,19 @@ class _LsfgMixin:
         return {"status": "success"}
 
     async def get_lsfg_status(self, appid) -> dict:
-        if HOST_ARM64:
-            return {"status": "success", "supported": False, "renderer_installed": False, "enabled": False,
-                    "target_fps": LSFG_TARGET_FPS_MIN}
         try:
+            if HOST_ARM64:
+                return await asyncio.to_thread(self._lsfg_arm_status, str(appid))
             return await asyncio.to_thread(self._lsfg_status, str(appid))
         except Exception as exc:
             decky.logger.error(f"[LSFG] status failed: {exc}")
             return {"status": "error", "message": str(exc)}
 
     async def enable_lsfg(self, appid, target_fps=LSFG_TARGET_FPS_MIN, non_steam: bool = False) -> dict:
-        if HOST_ARM64:
-            return {"status": "error", "message": f"MAKO: {ARM64_UNSUPPORTED_MESSAGE}"}
+        """target_fps is the frame multiplier (2-4) on ARM64."""
         try:
+            if HOST_ARM64:
+                return await asyncio.to_thread(self._lsfg_arm_enable, str(appid), target_fps, non_steam)
             return await asyncio.to_thread(self._lsfg_enable, str(appid), target_fps, non_steam)
         except Exception as exc:
             decky.logger.error(f"[LSFG] enable failed: {exc}")
@@ -4829,6 +5131,9 @@ class _LsfgMixin:
 
     async def disable_lsfg(self, appid) -> dict:
         try:
+            if HOST_ARM64:
+                await asyncio.to_thread(self._lsfg_arm().disable, str(appid))
+                return {"status": "success"}
             return await asyncio.to_thread(self._lsfg_disable, str(appid))
         except Exception as exc:
             decky.logger.error(f"[LSFG] disable failed: {exc}")
@@ -4854,7 +5159,11 @@ class _LsfgMixin:
             return {"status": "error", "message": str(exc)}
 
     async def set_lsfg_target_fps(self, appid, target_fps) -> dict:
+        """The frame multiplier on ARM64. lsfg-vk rereads its config, so a running game picks it up."""
         try:
+            if HOST_ARM64:
+                multiplier = await asyncio.to_thread(self._lsfg_arm().set_multiplier, str(appid), target_fps)
+                return {"status": "success", "target_fps": multiplier, "multiplier": multiplier}
             config = await asyncio.to_thread(self._lsfg_save_target, str(appid), target_fps)
             return {"status": "success", "target_fps": config["target_fps"]}
         except Exception as exc:
@@ -4863,6 +5172,8 @@ class _LsfgMixin:
 
     def _lsfg_on_load(self) -> None:
         if HOST_ARM64:
+            arm = self._lsfg_arm()
+            arm.repair(arm.lossless_dll(self._steam_library_paths()))
             return
         install, _, wrapper, _ = self._lsfg_services()
         repair = wrapper.repair()
@@ -4873,6 +5184,7 @@ class _LsfgMixin:
 
     def _lsfg_on_uninstall(self) -> None:
         if HOST_ARM64:
+            self._lsfg_arm().uninstall()
             return
         install, _, wrapper, _ = self._lsfg_services()
         # A passthrough wrapper keeps launch options that still name ~/.jedi-lsfg working.
@@ -5599,7 +5911,11 @@ class Plugin(_OptiScalerMixin, _ReShadeMixin, _HelixSRMixin, _LsfgMixin):
                 raise RuntimeError("Can't write " + ", ".join(blocked) + ". Install the update from Decky's settings instead.")
             package = json.loads(files.get(plugin_dir / "package.json") or (plugin_dir / "package.json").read_bytes())
             binaries = self._host_binaries(package.get("remote_binary") or [])
-            self._remove_obsolete_plugin_files(plugin_dir, release_files | {plugin_dir / "bin" / b["name"] for b in binaries})
+            # HLX FSR 4's files (ARM64) stay too: they come out of a 295 MB zip.
+            keep = release_files | {plugin_dir / "bin" / b["name"] for b in binaries} | {
+                plugin_dir / "bin" / HELIXSR_ARM_CACHE_DIRNAME / relative for _, relative, _ in HELIXSR_ARM_FILES
+            }
+            self._remove_obsolete_plugin_files(plugin_dir, keep)
             self._fetch_remote_binaries(plugin_dir / "bin", binaries)
             # main.py last: if anything fails before it, the plugin that runs is still the old one.
             for path in sorted(files, key=lambda p: (p == plugin_dir / "main.py", p == plugin_dir / "dist" / "index.js")):
@@ -5638,7 +5954,12 @@ class Plugin(_OptiScalerMixin, _ReShadeMixin, _HelixSRMixin, _LsfgMixin):
             return
         names = {entry["name"] for entry in self._load_remote_binary_manifest()}
         for path in bin_dir.iterdir():
-            if path.name in names or path.is_dir():
+            if path.is_dir():
+                # HLX FSR 4's files from an older HelixSR, and what an interrupted fetch left.
+                if path.name.startswith(("helixsr-", ".helixsr-")) and path.name != HELIXSR_ARM_CACHE_DIRNAME:
+                    shutil.rmtree(path, ignore_errors=True)
+                continue
+            if path.name in names:
                 continue
             try:
                 path.unlink()

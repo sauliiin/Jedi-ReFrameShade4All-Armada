@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.1.0
+
+### Added
+- **Lossless Scaling FG** on ARM64 (Armada): frame generation through lsfg-vk's ARM64 Vulkan layer, the build Armada's decky-lsfg-vk uses (Janleyx, SHA‑256 pinned). It needs Lossless Scaling installed from Steam. One toggle and a **Multiplier** slider (2×–4×) per game, with the same `~/.jedi-lsfg` launch option as MAKO; a new multiplier reaches a running game. Armada's own lsfg-vk layer is turned off for that game.
+- **HLX FSR 4** (the FSR 4.1.2 network on HelixSR's shaders) in OptiScaler's menu on ARM64, for DX12 and Vulkan games. Patch All reads its files out of HelixSR 3.4.1's release zip with range requests (about 64 MB of 295 MB), checks each by SHA‑256 and keeps them in `bin/`. Experimental on Adreno.
+
+### Changed
+- **Insert** opens OptiScaler's menu in every game patched on ARM64; **Home** stays ReShade's.
+- Armada is also detected by `/usr/libexec/armada/device-env`, and any ARM64 system by its init binary when Decky runs under FEX.
+- On ARM64, OptiScaler's files are copied without file metadata, which FEX can refuse.
+
 ## 2.0.0 (Armada fork)
 
 Forked from Jedi ReFrameShade4All 1.1.39 to run on [Armada](https://github.com/armada-os/armada) (ARM64). On x86_64 it still works like 1.1.39.

@@ -382,6 +382,11 @@ const LSFG_FPS_MIN = 60;
 const LSFG_FPS_MAX = 120;
 const LSFG_SAVE_DEBOUNCE_MS = 300;
 const LSFG_FPS_NOTCHES = [60, 90, 120].map((value, notchIndex) => ({ notchIndex, label: String(value), value }));
+// ARM64 (Armada): lsfg-vk with Lossless.dll instead of MAKO, one frame multiplier per game. lsfg-vk rereads its
+// config, so a new multiplier reaches a running game.
+const LSFG_MULTIPLIER_MIN = 2;
+const LSFG_MULTIPLIER_MAX = 4;
+const LSFG_MULTIPLIER_NOTCHES = [2, 3, 4].map((value, notchIndex) => ({ notchIndex, label: `${value}×`, value }));
 // Steam's CompatManager service replaced SteamClient.Apps.GetAvailableCompatTools (same request as
 // decky-wine-cellar's steamCompat.ts). Only the tool names are read from its protobuf answer.
 class CompatToolsResponse {
@@ -819,13 +824,14 @@ function SteamGameCombinedSection({ fsr4Variant, appid, setAppid, addon, advance
             setLsfg({ ...r, enabled: r.enabled && hasLsfgWrapper(current) });
             setLsfgFps(r.target_fps);
             // GitHub answers are cached for 10 minutes, so picking games doesn't ask it each time.
-            if (r.renderer_installed)
+            if (r.renderer_installed && x86Extras)
                 void getMakoUpdateStatus(false).then((u) => setMakoUpdate(u?.update_available ? u : null)).catch(() => { });
         }
         catch (e) {
             await logError(`SteamGameCombinedSection -> lsfg: ${String(e)}`);
         }
     };
+    const fgName = arm64 ? "Frame generation" : "MAKO";
     const handleLsfgToggle = async (enabled) => {
         if (!appid)
             return;
@@ -838,23 +844,23 @@ function SteamGameCombinedSection({ fsr4Variant, appid, setAppid, addon, advance
                 setLsfg({ ...lsfg, enabled: false });
                 const r = await disableLsfg(appid);
                 if (r.status === "success")
-                    say.ok("MAKO off.");
+                    say.ok(`${fgName} off.`);
                 else
-                    say.fail(r.message || "Could not turn MAKO off.");
+                    say.fail(r.message || `Could not turn ${fgName} off.`);
                 return;
             }
             if (!lsfg?.renderer_installed)
-                say.progress("Installing MAKO Renderer…");
+                say.progress(arm64 ? "Installing lsfg-vk…" : "Installing MAKO Renderer…");
             const nonSteam = !!games.find((g) => g.appid === appid)?.non_steam;
             const r = await enableLsfg(appid, lsfgFps, nonSteam);
             if (r.status !== "success") {
-                say.fail(r.message || "Could not turn MAKO on.");
+                say.fail(r.message || `Could not turn ${fgName} on.`);
                 return;
             }
             SteamClient.Apps.SetAppLaunchOptions(id, withLsfgWrapper(current, true));
             setLsfg({ ...lsfg, renderer_installed: true, enabled: true });
             setLsfgFps(r.target_fps);
-            say.ok("MAKO on.");
+            say.ok(arm64 ? `Frame generation on (${r.target_fps}×). Start the game.` : "MAKO on.");
         }
         catch (e) {
             say.fail(String(e));
@@ -891,7 +897,7 @@ function SteamGameCombinedSection({ fsr4Variant, appid, setAppid, addon, advance
         lsfgSaveTimer.current = setTimeout(async () => {
             const r = await setLsfgTargetFps(id, value).catch((e) => ({ status: "error", message: String(e) }));
             if (r.status !== "success")
-                say.fail(r.message || "Could not save the target FPS.");
+                say.fail(r.message || (arm64 ? "Could not save the multiplier." : "Could not save the target FPS."));
         }, LSFG_SAVE_DEBOUNCE_MS);
     };
     const loadCachyos = async (id) => {
@@ -1130,18 +1136,18 @@ function SteamGameCombinedSection({ fsr4Variant, appid, setAppid, addon, advance
         setFsr4Indicator(false);
         setFsr4LitePath("");
         void loadStatus(id);
-        if (x86Extras) {
-            void loadCachyos(id);
+        if (arm64 !== null)
             void loadLsfg(id);
-        }
+        if (x86Extras)
+            void loadCachyos(id);
     };
-    // A game picked before the backend said what it runs on gets the x86_64 extras once it does.
+    // A game picked before the backend said what it runs on gets frame generation (and the x86_64 extras) once it does.
     SP_REACT.useEffect(() => {
-        if (x86Extras && pickedGame.current) {
-            void loadCachyos(pickedGame.current);
+        if (arm64 !== null && pickedGame.current)
             void loadLsfg(pickedGame.current);
-        }
-    }, [x86Extras]);
+        if (x86Extras && pickedGame.current)
+            void loadCachyos(pickedGame.current);
+    }, [arm64]);
     // The panel stays mounted with the menu closed, so the list is read again whenever the dropdown opens.
     const refreshGames = async () => {
         try {
@@ -1235,9 +1241,13 @@ function SteamGameCombinedSection({ fsr4Variant, appid, setAppid, addon, advance
                     window.SP_REACT.createElement("span", { style: { color: status.reshade_present ? COLORS.ok : undefined } }, status.reshade_present ? (advanced && status.reshade_slot ? `On · ${status.reshade_slot}` : "On") : "Off")),
                 status.helixsr && window.SP_REACT.createElement(HelixSRGameStatus, { info: status.helixsr })))),
         appid && lsfg && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
-            window.SP_REACT.createElement(DFL.ToggleField, { label: "MAKO", description: "MAKO FG frame generation.", checked: lsfg.enabled, disabled: busy, onChange: (v) => void handleLsfgToggle(v) }))),
+            window.SP_REACT.createElement(DFL.ToggleField, arm64
+                ? { label: "Lossless Scaling FG", description: lsfg.lossless_dll ? "lsfg-vk frame generation (ARM64)." : "lsfg-vk frame generation. Needs Lossless Scaling installed from Steam.", checked: lsfg.enabled, disabled: busy, onChange: (v) => void handleLsfgToggle(v) }
+                : { label: "MAKO", description: "MAKO FG frame generation.", checked: lsfg.enabled, disabled: busy, onChange: (v) => void handleLsfgToggle(v) }))),
         appid && lsfg?.enabled && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
-            window.SP_REACT.createElement(DFL.SliderField, { label: `Target FPS · ${lsfgFps}`, value: lsfgFps, min: LSFG_FPS_MIN, max: LSFG_FPS_MAX, step: 1, notchCount: LSFG_FPS_NOTCHES.length, notchLabels: LSFG_FPS_NOTCHES, notchTicksVisible: true, showValue: false, onChange: handleLsfgFps }))),
+            window.SP_REACT.createElement(DFL.SliderField, arm64
+                ? { label: `Multiplier · ${lsfgFps}×`, value: lsfgFps, min: LSFG_MULTIPLIER_MIN, max: LSFG_MULTIPLIER_MAX, step: 1, notchCount: LSFG_MULTIPLIER_NOTCHES.length, notchLabels: LSFG_MULTIPLIER_NOTCHES, notchTicksVisible: true, showValue: false, onChange: handleLsfgFps }
+                : { label: `Target FPS · ${lsfgFps}`, value: lsfgFps, min: LSFG_FPS_MIN, max: LSFG_FPS_MAX, step: 1, notchCount: LSFG_FPS_NOTCHES.length, notchLabels: LSFG_FPS_NOTCHES, notchTicksVisible: true, showValue: false, onChange: handleLsfgFps }))),
         appid && lsfg && makoUpdate && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
             window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", description: makoUpdate.installed_version ? `v${makoUpdate.installed_version} installed.` : undefined, disabled: busy, onClick: () => void handleMakoUpdate() }, `Update MAKO Renderer to v${makoUpdate.latest_version}`))),
         appid && (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,

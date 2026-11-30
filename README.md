@@ -1,6 +1,6 @@
 # Jedi ReFrameShade4All — Armada (ARM64)
 
-**A fork of [Jedi ReFrameShade4All](https://github.com/sauliiin/Jedi-ReFrameShade4All) for [Armada](https://github.com/armada-os/armada) handhelds (Snapdragon, Adreno GPU): OptiScaler upscaling and ReShade (with add‑ons) on the same game, from one Decky panel, without the two fighting over the same DLL.**
+**A fork of [Jedi ReFrameShade4All](https://github.com/sauliiin/Jedi-ReFrameShade4All) for [Armada](https://github.com/armada-os/armada) handhelds (Snapdragon, Adreno GPU): OptiScaler upscaling (with HLX FSR 4, the FSR 4.1.2 network), Lossless Scaling frame generation and ReShade (with add‑ons) on the same game, from one Decky panel, without them fighting over the same DLL.**
 
 It fuses two mature Decky plugins into a single panel:
 
@@ -9,18 +9,21 @@ It fuses two mature Decky plugins into a single panel:
 
 ## On Armada (ARM64)
 
-Armada runs Windows games with Proton ARM64 (Wine ARM64EC + FEX) on the Turnip driver. The plugin detects Armada (`/usr/lib/armada/version`) or any `aarch64` system and switches to what works there:
+Armada runs Windows games with Proton ARM64 (Wine ARM64EC + FEX) on the Turnip driver. The plugin detects Armada (`/usr/lib/armada/version`, `/usr/libexec/armada/device-env`) or any `aarch64` system (Decky itself runs under FEX there and reports x86_64, so the host's init binary is checked too) and switches to what works there:
 
 | | On Armada |
 |---|---|
-| **OptiScaler** | The ARM64EC build from [leeford/optiscaler-arm64ec](https://github.com/leeford/optiscaler-arm64ec), nightly `5685a91` (2026‑11‑28), pinned by SHA‑256. Upscalers: SGSR 1 and 2, FSR 2 and 3, XeSS, picked in OptiScaler's menu (**Insert**). Proxy names: `dxgi.dll`, `winmm.dll`, `version.dll`. GPU spoofing and ASI plugins are off, as in Armada's own OptiScaler setup. |
+| **OptiScaler** | The ARM64EC build from [leeford/optiscaler-arm64ec](https://github.com/leeford/optiscaler-arm64ec), nightly `5685a91` (2026‑11‑28), pinned by SHA‑256. Upscalers: SGSR 1 and 2, FSR 2 and 3, XeSS and **HLX FSR 4**, picked in OptiScaler's menu (**Insert**). Proxy names: `dxgi.dll`, `winmm.dll`, `version.dll`. GPU spoofing and ASI plugins are off, as in Armada's own OptiScaler setup. |
+| **HLX FSR 4** | AMD's **FSR 4.1.2** network on [HelixSR](https://github.com/lonewolf0622/HelixSR)'s own compute shaders, so it doesn't need AMD's driver. Listed in OptiScaler's menu as a custom upscaler, for DX12 and Vulkan games. Patch All reads only its files (about 64 MB) out of HelixSR 3.4.1's 295 MB release zip, each checked by SHA‑256, and keeps them in `bin/`. **Experimental on Adreno** ([HelixSR #108](https://github.com/lonewolf0622/HelixSR/issues/108)): if a game crashes with it, pick FSR 3 or SGSR in the menu. Without a connection OptiScaler goes in without it, and the next Patch All adds it. |
+| **Frame generation** | **Lossless Scaling FG** toggle under the game picker: [lsfg-vk](https://github.com/FrankBarretta/lsfg-vk-android)'s Vulkan layer built for ARM64 ([Janleyx's build](https://github.com/Janleyx/decky-lsfg-vk-for-Ayn-Odin-2/releases/tag/arm64-layer-3e89e54), the one Armada's decky-lsfg-vk uses, tested on an AYN Odin 2 Pro), pinned by SHA‑256. **It needs [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) bought and installed from Steam**: the layer reads its shaders from `Lossless.dll`. A **Multiplier** slider (2×, 3×, 4×) sets the frames generated per real frame, and a change reaches a running game. On: `~/.jedi-lsfg` before `%command%` turns the layer on for that game only (its profile is in `~/.config/jedi-lsfg-vk/lsfg-vk.toml`) and turns off Armada's own lsfg-vk layer, so frames aren't generated twice. |
+| **Hotkeys** | **Insert** opens OptiScaler's menu (pinned in every game's `OptiScaler.ini`), **Home** opens ReShade. On a handheld without a keyboard, map them to buttons in Steam Input. |
 | **ReShade** | The same install as on x86_64 (the x64 ReShade, which runs under FEX). **Experimental**: not tested on a device yet. Armada has no 7‑Zip, so the installer is unpacked with `unzip` or `python3`. |
 | **Launch options** | The plugin keeps Armada's `/usr/libexec/armada/armada-game-launch` wrapper in front of `%command%`. Armada Control puts it there; it applies the game's FEX, Turnip and performance settings. |
-| **Hidden** | MAKO (its renderer is x86_64 only), FSR 4 and FSR 4.1.2 Lite, HelixSR, and the Proton‑CachyOS FSR4 toggles: they need an AMD GPU or an x86_64 system. |
+| **Hidden** | MAKO (MAKO FG runs in MAKO's closed x86_64 host), AMD's FSR 4 and FSR 4.1.2 Lite DLLs, the HelixSR panel (HLX DLSS builds on the device), and the Proton‑CachyOS FSR4 toggles. Proton's FSR 4 upgrade can't work on Adreno even with Armada's Proton‑CachyOS ARM64: vkd3d‑proton runs FSR 4 on `VK_KHR_cooperative_matrix`, which Turnip doesn't have. |
 
 The first OptiScaler patch downloads the ARM64EC build (190 MB) from GitHub. Each patched game gets its own copy of OptiScaler and its runtimes, about 350 MB.
 
-> ⚠️ **Untested on a device.** The ARM64EC build's release says it was compiled but nobody has run it on a device yet. Frame generation (FSR 3 FG, XeFG) generally doesn't work on Adreno, so treat this as an upscaling plugin. Test each game, and remove the patch with **Remove All** if a game doesn't start.
+> ⚠️ **Untested on a device.** The ARM64EC build's release says it was compiled but nobody has run it on a device yet. OptiScaler's own frame generation (FSR 3 FG, XeFG) generally doesn't work on Adreno: use **Lossless Scaling FG** instead. Test each game, and remove the patch with **Remove All** if a game doesn't start.
 
 > ⚠️ **Community fan‑merge.** This is an unofficial combination of two separate projects. It builds cleanly and the UI/back‑end are wired together, but the two injectors were never designed to coexist — **test it per game** and read the *Coexistence* and *Safety* sections below.
 
@@ -142,7 +145,7 @@ See [Building](#building) below, then zip the folder (with `bin/` + `dist/`) and
 **The simple path — one button:**
 
 1. **Steam Game — Patch All**: pick a game, then press **Patch All**. It installs OptiScaler and ReShade if they aren't yet, applies both to the game, and sets the launch options automatically. **Remove All** reverts it.
-2. In‑game: press **HOME** for the ReShade overlay.
+2. In‑game: press **HOME** for the ReShade overlay, **INSERT** for OptiScaler's menu.
 
 **Advanced controls** (toggle near the top) expose the original per‑engine UIs when you need them:
 - OptiScaler: proxy DLL, **Apply only OptiScaler** / **Remove only OptiScaler**.
@@ -177,7 +180,7 @@ The OptiScaler binaries (`bin/`) and ReShade assets are **not committed** — th
 ```
 Jedi-ReFrameShade4All-Armada/
 ├─ main.py                  # merged back-end: _OptiScalerMixin + _ReShadeMixin + _HelixSRMixin + _LsfgMixin → Plugin
-├─ defaults/py_modules/lsfg_vk/  # MAKO services from Jedi LSFG-VK (MAKO install, profiles, ~/.jedi-lsfg wrapper)
+├─ defaults/py_modules/lsfg_vk/  # MAKO services from Jedi LSFG-VK (MAKO install, profiles, ~/.jedi-lsfg wrapper); arm_layer.py: lsfg-vk on ARM64
 ├─ plugin.json              # Decky manifest (name/id: Jedi-ReFrameShade4All-Armada)
 ├─ package.json             # version and remote_binary list
 ├─ defaults/assets/         # fgmod*.sh + reshade-*.sh install/patch scripts
@@ -206,6 +209,8 @@ The panel is two parallel sections under an **Advanced controls** toggle — **F
 - **OptiScaler Frame Generation** — [Decky‑Framegen](https://github.com/xXJSONDeruloXx/Decky-Framegen) by xXJSONDeruloXx, and the [OptiScaler](https://github.com/optiscaler/OptiScaler) project.
 - **OptiScaler for ARM64EC** — [optiscaler-arm64ec](https://github.com/leeford/optiscaler-arm64ec) by leeford (GPL‑3.0, with nydal91's ARM64EC fixes; downloaded unmodified, never bundled), with Qualcomm's SGSR (BSD‑3‑Clause). Its licenses come in its zip and land in `~/fgmod/licenses/`.
 - **Armada** — [armada-os/armada](https://github.com/armada-os/armada), whose launch wrapper and Proton ARM64 this fork works with.
+- **Frame generation on ARM64** — [lsfg-vk](https://github.com/FrankBarretta/lsfg-vk-android) (MIT; lsfg-vk by PancakeTAS, Android/ARM64 work by FrankBarretta), the ARM64 build and its Armada integration from [decky-lsfg-vk-for-Ayn-Odin-2](https://github.com/Janleyx/decky-lsfg-vk-for-Ayn-Odin-2) by Janleyx (downloaded unmodified, never bundled); and the [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) developers.
+- **HLX FSR 4** — [HelixSR](https://github.com/lonewolf0622/HelixSR) 3.4.1 by lonewolf0622 (HelixSR Freeware License), with AMD FidelityFX code (MIT). Its files are read unmodified out of the official release zip on the device, never bundled; its license and notices land in `~/fgmod/licenses/HelixSR/`.
 - **HelixSR runtime** — [HelixSR](https://github.com/lonewolf0622/HelixSR) by lonewolf0622 (HelixSR Freeware License; downloaded unmodified, never bundled). Release check, download, setup and OptiScaler integration ported from [DeckyHelixSRManager](https://github.com/PeroTuncay/DeckyHelixSRManager) by PeroTuncay (The Unlicense).
 - **ReShade integration** — [LetMeReShade](https://github.com/itsOwen/LetMeReShade) by itsOwen, and [ReShade](https://reshade.me) by crosire.
 - **MAKO** — [Jedi LSFG-VK](https://github.com/sauliiin/Jedi-LSFG-VK), based on [decky-lsfg-vk](https://github.com/xXJSONDeruloXx/decky-lsfg-vk) by Kurt Himebauch (BSD-3-Clause, `defaults/py_modules/lsfg_vk/LICENSE`); [MAKO](https://github.com/eugeniosegala/MAKO) by Eugenio Segala and contributors (GPL-3.0-or-later; MAKO Renderer is downloaded unmodified from its newest release, never bundled); [lsfg-vk](https://lsfg-vk.dev/) by PancakeTAS; and the [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) developers.

@@ -4,8 +4,8 @@
   "flags": [],
   "api_version": 1,
   "publish": {
-    "tags": ["OptiScaler", "ARM64", "Armada", "upscaling", "SGSR", "reshade", "shaders"],
-    "description": "Jedi ReFrameShade4All for Armada (ARM64): OptiScaler ARM64EC upscaling (SGSR 2, FSR 2/3, XeSS) + ReShade (with addons) in a single plugin, with automatic DLL-slot coexistence so both run together.",
+    "tags": ["OptiScaler", "ARM64", "Armada", "upscaling", "SGSR", "FSR4", "frame generation", "lsfg-vk", "reshade", "shaders"],
+    "description": "Jedi ReFrameShade4All for Armada (ARM64): OptiScaler ARM64EC upscaling (SGSR 2, FSR 2/3, XeSS, HLX FSR 4) + Lossless Scaling frame generation (lsfg-vk ARM64) + ReShade (with addons) in a single plugin, with automatic DLL-slot coexistence so all run together.",
     "image": "https://raw.githubusercontent.com/sauliiin/Jedi-ReFrameShade4All-Armada/refs/heads/master/assets/optiscaler_final.png"
   }
 }
