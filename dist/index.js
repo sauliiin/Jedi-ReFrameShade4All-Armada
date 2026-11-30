@@ -158,12 +158,23 @@ function getLaunchOptions(appId) {
 const LSFG_WRAPPER = "~/.jedi-lsfg";
 // Wrappers from decky-lsfg-vk and MAKO Decky: two frame generation layers on one game don't work together.
 const LEGACY_LSFG_WRAPPER = /^(?:~\/\.?lsfg|~\/\.local\/bin\/(?:lsfg|lsfg-vk-experimental|mako-run|mako-launch)|mako-run|mako-launch|\/home\/[^/]+\/(?:\.?lsfg|\.local\/bin\/(?:lsfg|lsfg-vk-experimental|mako-run|mako-launch)))$/;
+// Armada's launch wrapper: it applies the game's FEX, Turnip and performance settings from Armada Control, which
+// puts it right before %command% in every game. A game launched without it loses those settings.
+const ARMADA_WRAPPER = "/usr/libexec/armada/armada-game-launch";
+// ~/.jedi-lsfg goes right before %command%, or right before Armada's wrapper when that one is there: frame generation
+// on Armada came up only with the lsfg wrapper in front of armada-game-launch (armada-os/armada#509).
+function lsfgSlot(tokens) {
+    const command = tokens.indexOf("%command%");
+    if (command > 0 && tokens[command - 1] === ARMADA_WRAPPER)
+        return command - 1;
+    return command;
+}
 function hasLsfgWrapper(opts) {
     const tokens = (opts || "").trim().split(/\s+/);
-    const command = tokens.indexOf("%command%");
-    return command > 0 && tokens[command - 1] === LSFG_WRAPPER;
+    const slot = lsfgSlot(tokens);
+    return slot > 0 && tokens[slot - 1] === LSFG_WRAPPER;
 }
-// Puts ~/.jedi-lsfg right before %command% (on) or takes it out (off), keeping the rest of the launch options.
+// Puts ~/.jedi-lsfg in its slot (on) or takes it out (off), keeping the rest of the launch options.
 function withLsfgWrapper(opts, enabled) {
     const tokens = (opts || "").trim().split(/\s+/).filter((t) => t && t !== LSFG_WRAPPER && !LEGACY_LSFG_WRAPPER.test(t));
     if (enabled) {
@@ -175,18 +186,15 @@ function withLsfgWrapper(opts, enabled) {
                 command++;
             tokens.splice(command, 0, "%command%");
         }
-        tokens.splice(command, 0, LSFG_WRAPPER);
+        tokens.splice(lsfgSlot(tokens), 0, LSFG_WRAPPER);
     }
     const next = tokens.join(" ");
     return next === "%command%" ? "" : next;
 }
-// Armada's launch wrapper: it applies the game's FEX, Turnip and performance settings from Armada Control, which
-// puts it right before %command% in every game. A game launched without it loses those settings.
-const ARMADA_WRAPPER = "/usr/libexec/armada/armada-game-launch";
 function hasArmadaWrapper(opts) {
     return (opts || "").trim().split(/\s+/).includes(ARMADA_WRAPPER);
 }
-// Puts the Armada wrapper back right before %command% (and before ~/.jedi-lsfg, which must stay next to it).
+// Puts the Armada wrapper back right before %command%, behind ~/.jedi-lsfg when the game has it.
 function withArmadaWrapper(opts) {
     const tokens = (opts || "").trim().split(/\s+/).filter((t) => t && t !== ARMADA_WRAPPER);
     let command = tokens.indexOf("%command%");
@@ -196,8 +204,6 @@ function withArmadaWrapper(opts) {
             command++;
         tokens.splice(command, 0, "%command%");
     }
-    if (command > 0 && tokens[command - 1] === LSFG_WRAPPER)
-        command--;
     tokens.splice(command, 0, ARMADA_WRAPPER);
     return tokens.join(" ");
 }
@@ -821,7 +827,14 @@ function SteamGameCombinedSection({ fsr4Variant, appid, setAppid, addon, advance
                 await logError(`SteamGameCombinedSection -> lsfg status: ${r.message}`);
                 return;
             }
-            setLsfg({ ...r, enabled: r.enabled && hasLsfgWrapper(current) });
+            const on = r.enabled && hasLsfgWrapper(current);
+            // 2.1.x put ~/.jedi-lsfg after Armada's wrapper; move it in front, where frame generation comes up.
+            if (on && arm64) {
+                const fixed = withLsfgWrapper(current, true);
+                if (fixed !== current.trim())
+                    SteamClient.Apps.SetAppLaunchOptions(parseInt(id, 10), fixed);
+            }
+            setLsfg({ ...r, enabled: on });
             setLsfgFps(r.target_fps);
             // GitHub answers are cached for 10 minutes, so picking games doesn't ask it each time.
             if (r.renderer_installed && x86Extras)
@@ -1185,6 +1198,9 @@ function SteamGameCombinedSection({ fsr4Variant, appid, setAppid, addon, advance
                 onEnginesChanged?.();
             }
             else {
+                // ARM64 refusals after the cleanup carry the launch options the game had before any patch.
+                if (typeof r.launch_options === "string")
+                    setLaunchOptionsKeepingLsfg(parseInt(appid, 10), r.launch_options, current);
                 say.fail(r.message || "Failed");
             }
             await loadStatus(appid);
@@ -1262,13 +1278,15 @@ function SteamGameCombinedSection({ fsr4Variant, appid, setAppid, addon, advance
             x86Extras && window.SP_REACT.createElement(HelixSRPanel, null),
             window.SP_REACT.createElement(DFL.PanelSectionRow, null,
                 window.SP_REACT.createElement("div", { className: "jedi-cta" },
-                    window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", onClick: handlePatchAll, disabled: busy || arm64 === null }, busy ? "Working…" : arm64 ? "Patch All (OptiScaler + ReShade)" : "Patch All (FrameGen + ReShade)"))),
+                    window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", onClick: handlePatchAll, disabled: busy || arm64 === null }, busy ? "Working…" : arm64 ? "Patch (OptiScaler)" : "Patch All (FrameGen + ReShade)"))),
             window.SP_REACT.createElement(DFL.PanelSectionRow, null,
                 window.SP_REACT.createElement("div", { className: "jedi-cta-danger" },
                     window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", onClick: handleRemoveAll, disabled: busy }, "Remove All"))))),
         window.SP_REACT.createElement(NoticeRow, { notice: notice }),
         window.SP_REACT.createElement(DFL.PanelSectionRow, null,
-            window.SP_REACT.createElement("div", { style: { fontSize: "0.8em", color: COLORS.ok } }, "In-game: press HOME for the ReShade overlay or INSERT for OptiScaler."))),
+            window.SP_REACT.createElement("div", { style: { fontSize: "0.8em", color: COLORS.ok } }, arm64
+                ? "INSERT opens OptiScaler. Turn on DLSS, FSR or XeSS in the game's graphics settings: OptiScaler swaps it for SGSR 2."
+                : "In-game: press HOME for the ReShade overlay or INSERT for OptiScaler."))),
         advancedToggle,
         // Advanced: Proton-CachyOS's own FSR4 (no OptiScaler) and AMD's watermark, for the game picked above.
         advanced && appid && x86Extras && (window.SP_REACT.createElement(DFL.PanelSection, { title: "Proton-CachyOS" },
@@ -1586,7 +1604,7 @@ const buildSteamLaunchOptions = (reshadeApi, optiscalerSlot) => {
     });
     return `WINEDLLOVERRIDES="${parts.join(";")}" SteamDeck=0 %command%`;
 };
-function ReShadeInstallerSection({ appid, addon, setAddon, engineCheck, onEnginesChanged }) {
+function ReShadeInstallerSection({ appid, addon, setAddon, engineCheck, onEnginesChanged, arm64 = false }) {
     const [installing, setInstalling] = SP_REACT.useState(false);
     const [applyingToSteamGame, setApplyingToSteamGame] = SP_REACT.useState(false);
     const [removingFromGame, setRemovingFromGame] = SP_REACT.useState(false);
@@ -1883,6 +1901,8 @@ function ReShadeInstallerSection({ appid, addon, setAddon, engineCheck, onEngine
         configChanged ||
         Boolean(pathExists && updateStatus?.update_available);
     return (window.SP_REACT.createElement(DFL.PanelSection, { title: "ReShade Management" },
+        arm64 && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
+            window.SP_REACT.createElement("div", { style: { fontSize: "0.85em", color: COLORS.warn } }, "Experimental on Armada: ReShade is an x86_64 DLL and may stop the game from starting. If it does, use Remove only ReShade."))),
         pathExists !== null && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
             window.SP_REACT.createElement("div", { style: { color: pathExists ? COLORS.ok : COLORS.warn } }, pathExists ? (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
                 "ReShade installed",
@@ -2041,7 +2061,7 @@ function MainContent() {
                 window.SP_REACT.createElement(DFL.PanelSectionRow, null,
                     window.SP_REACT.createElement(DFL.ToggleField, { label: "Advanced controls", description: "Per-engine apply, proxy DLL, shaders.", checked: advanced, onChange: setAdvanced }))), advancedSections: window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
                 window.SP_REACT.createElement(OptiScalerControls, { fgmodInfo: fgmodInfo, fsr4Variant: fsr4Variant, appid: selectedAppid, arm64: !!host?.arm64 }),
-                window.SP_REACT.createElement(ReShadeInstallerSection, { appid: selectedAppid, addon: addon, setAddon: setAddon, engineCheck: engineCheck, onEnginesChanged: onEnginesChanged })) }),
+                window.SP_REACT.createElement(ReShadeInstallerSection, { appid: selectedAppid, addon: addon, setAddon: setAddon, engineCheck: engineCheck, onEnginesChanged: onEnginesChanged, arm64: !!host?.arm64 })) }),
         window.SP_REACT.createElement(PluginUpdateSection, { advanced: advanced })));
 }
 var index = definePlugin(() => {

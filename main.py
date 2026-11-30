@@ -11,7 +11,6 @@ import zipfile
 import json
 import shutil
 import re
-import struct
 import filecmp
 import hashlib
 import tempfile
@@ -231,8 +230,9 @@ VARIANT_EXTRA_FILENAMES = sorted(
 
 # Armada (https://github.com/armada-os/armada) and other native ARM64 hosts run games on Proton ARM64: Wine ARM64EC,
 # FEX for the game's x64 code, Turnip on an Adreno GPU. The x64 OptiScaler builds don't hook its ARM64EC system DLLs,
-# FSR 4 needs an AMD GPU and MAKO Renderer is x86_64 only, so there OptiScaler is an ARM64EC build (SGSR 1/2, FSR 2/3,
-# XeSS, plus HelixSR's HLX FSR 4), frame generation is lsfg-vk's ARM64 layer, and the AMD and x86_64 extras are off.
+# FSR 4 needs an AMD GPU and MAKO Renderer is x86_64 only. There the plugin does what Armada's own store plugins do:
+# OptiScaler is the ARM64EC SGSR 2 build its OptiScaler plugin installs (dxgi.dll, WINEDLLOVERRIDES dxgi=n,b), frame
+# generation is lsfg-vk's ARM64 layer, and the AMD and x86_64 extras are off.
 ARMADA_MARKERS = (
     "/usr/lib/armada/version", "/usr/libexec/armada/armada-game-launch", "/usr/libexec/armada/device-env",
 )
@@ -266,18 +266,21 @@ HOST_ARM64 = _detect_arm64_host()
 HOST_ARMADA = any(os.path.exists(path) for path in ARMADA_MARKERS)
 HOST_ARCH = "aarch64" if HOST_ARM64 else "x86_64"
 
-# OptiScaler master built for ARM64EC by https://github.com/leeford/optiscaler-arm64ec (with the Adreno and Wine fixes of
-# https://github.com/nydal91/optiscaler_arm64ec). Pinned like the x64 builds: a newer build is a plugin release.
+# OptiScaler 10.0.0.1 built for ARM64EC with SGSR 2 by https://github.com/justradical/Sloptiscaler ("finally"): the build
+# Armada's store plugin (justradical/decky-optiscaler-arm64ec) installs, validated on an Adreno 740 in Hi-Fi Rush,
+# Pacific Drive and Baldur's Gate 3. One DLL with no vendor runtimes: SGSR 2 on DX12 and DX11 (FSR 2.2 builds too);
+# FSR 3/4, XeSS and DLSS have no ARM64EC runtime. Pinned like the x64 builds: a newer build is a plugin release.
 OPTISCALER_ARM64EC_ASSET = {
-    "name": "OptiScaler-arm64ec-5685a91.zip",
-    "sha256": "604617673308b125a4798332b5183068a4e35554c0309a1e5b05d4a710a0db28",
-    "version": "10.0.0-arm64ec-5685a91",
+    "name": "OptiScaler-SGSR2-arm64ec-f80e4da3.zip",
+    "sha256": "a520471c43118d0d07ab3264ede4f2dd11a94c1f6c5449b3635cf25a1a1c0a27",
+    "version": "10.0.0.1-sgsr2-f80e4da3",
 }
-# The proxy names the ARM64EC build answers to (its README).
+# The proxy names the ARM64EC build answers to. dxgi.dll is the one Armada's plugin and the build's README use.
 ARM64EC_PROXY_NAMES = ("dxgi.dll", "winmm.dll", "version.dll")
+ARM64EC_PROXY_DEFAULT = "dxgi.dll"
 ARM64EC_VARIANT = "arm64ec"
-# OptiScaler 10 loads its x64 XeSS, FidelityFX and D3D12 runtimes from this folder next to the proxy DLL (they run
-# under FEX); keep the folder name's case.
+# 2.0.0-2.1.1 installed leeford's ARM64EC build, which loads x64 XeSS/FidelityFX runtimes (and HelixSR's HLX FSR 4)
+# from this folder next to the proxy: a new patch or a remove takes them out of the game.
 ARM64EC_RUNTIME_DIR = "OptiScaler"
 ARM64EC_ZIP_FILES = ("OptiScaler.dll", "OptiScaler.ini", "README.md")
 ARM64EC_ZIP_DIRS = (ARM64EC_RUNTIME_DIR + "/", "licenses/")
@@ -289,12 +292,15 @@ ARM64EC_RUNTIME_NAMES = {
     "amd_fidelityfx_radiancecache_dx12.dll", "amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_upscaler_vk.dll",
     "hlx_fsr4.ini",
 }
-# Every game's OptiScaler.ini on ARM64. Upscalers stay at auto: this build picks FSR 2.2 on Adreno, where XeSS is slow.
+# Every game's OptiScaler.ini on ARM64. Upscalers stay at auto: this build picks SGSR 2 on Adreno.
 # GPU spoofing off and no ASI plugins, as the Armada OptiScaler plugin ships it: no fakenvapi or Nukems FG here.
 ARM64EC_INI_OVERRIDES = {
     "Hotfix.CheckForUpdate": "false",
     # Insert opens OptiScaler's menu; Home stays ReShade's (KeyOverlay=36 in its ini).
     "Menu.ShortcutKey": "0x2D",
+    # OptiScaler.log next to the game: on ARM64 it is the only way to see why a game didn't pick it up.
+    "Log.LogToFile": "true",
+    "Log.LogLevel": "2",
     "Menu.UseHQFont": "false",
     "Spoofing.Dxgi": "false",
     "Spoofing.Vulkan": "false",
@@ -304,34 +310,6 @@ ARM64EC_INI_OVERRIDES = {
 }
 ARM64_UNSUPPORTED_MESSAGE = "Not available on ARM64 (Armada): it needs an AMD GPU or an x86_64 system."
 
-# HLX FSR 4 (HelixSR, free, by lonewolf0622): AMD's FSR 4.1.2 network on HelixSR's own compute shaders, so it doesn't
-# need AMD's driver or the cooperative matrix Proton's FSR 4 upgrade needs (Turnip has none). OptiScaler lists it as
-# a custom upscaler. HelixSR's release zip is 295 MB: only these files are read out of it (HTTP range requests),
-# each checked against its SHA256. It is experimental on Adreno; when it can't be fetched, OptiScaler installs without it.
-HELIXSR_ARM_VERSION = "3.4.1"
-HELIXSR_ARM_ZIP_URL = f"https://github.com/lonewolf0622/HelixSR/releases/download/v{HELIXSR_ARM_VERSION}/HelixSR-{HELIXSR_ARM_VERSION}.zip"
-HELIXSR_ARM_CACHE_DIRNAME = f"helixsr-{HELIXSR_ARM_VERSION}"
-_HLX_ZIP_ROOT = f"HelixSR-{HELIXSR_ARM_VERSION}/"
-_HLX_ZIP_CUSTOM = _HLX_ZIP_ROOT + "helixsr-scaler/OptiScaler/custom/"
-_HLX_FGMOD_CUSTOM = f"{ARM64EC_RUNTIME_DIR}/custom/HLX FSR 4/"
-# (member of HelixSR's zip, path in ~/fgmod and in the game, SHA256). "HLX FSR 4 Full" is the DX12 build with its
-# shaders inside (HelixSR's own "HLX FSR 4" DX12 folder needs its setup to build them).
-HELIXSR_ARM_FILES = (
-    (_HLX_ZIP_CUSTOM + "HLX FSR 4 Full/ffx/amd_fidelityfx_upscaler_dx12.dll", _HLX_FGMOD_CUSTOM + "ffx/amd_fidelityfx_upscaler_dx12.dll",
-     "31d59a0f95bcdaf268d2f37ed6885c05037ad07b4d07131bb29835365d70fc57"),
-    (_HLX_ZIP_CUSTOM + "HLX FSR 4 Full/ffx/hlx_fsr4.ini", _HLX_FGMOD_CUSTOM + "ffx/hlx_fsr4.ini",
-     "d78dc1d929ed10b0d3fb2c9a9c5f8e420a9339a0f4fd5c261720eb49b392cab7"),
-    (_HLX_ZIP_CUSTOM + "HLX FSR 4/ffx_vk/amd_fidelityfx_upscaler_vk.dll", _HLX_FGMOD_CUSTOM + "ffx_vk/amd_fidelityfx_upscaler_vk.dll",
-     "1e9d28c3f191ba19b0232027f0d8d3a20a057b0cec5b8dd1ea6d3f523488005c"),
-    (_HLX_ZIP_ROOT + "LICENSE", "licenses/HelixSR/LICENSE",
-     "8898ab9d1ae5e59f5e222aca87e6a30bb073e0b927fe0971dd20c49b79fb81e6"),
-    (_HLX_ZIP_ROOT + "THIRD_PARTY_NOTICES.md", "licenses/HelixSR/THIRD_PARTY_NOTICES.md",
-     "9b6481e2a7ae58f2d54c7015ecb253c6ec21f2f9e10ad59e9de279323a7f8f7b"),
-)
-REMOTE_ZIP_TAIL_BYTES = 65557            # end of central directory record plus the longest zip comment
-REMOTE_ZIP_MAX_DIRECTORY = 16 * 1024 * 1024
-REMOTE_ZIP_MAX_MEMBER = 256 * 1024 * 1024
-
 # Frame generation on ARM64: lsfg-vk's layer built for aarch64 (MIT; github.com/Janleyx/decky-lsfg-vk-for-Ayn-Odin-2,
 # the build Armada's decky-lsfg-vk ships), in package.json's remote binaries.
 LSFG_ARM_LIB_NAME = "liblsfg-vk-arm64.so"
@@ -339,7 +317,7 @@ LSFG_ARM_LIB_NAME = "liblsfg-vk-arm64.so"
 if HOST_ARM64:
     FSR4_VARIANTS = {
         ARM64EC_VARIANT: {
-            "label": "OptiScaler ARM64EC (SGSR 2, FSR 2/3, XeSS)",
+            "label": "OptiScaler ARM64EC (SGSR 2)",
             "dir_name": ".",
             "sha256": "",
             "source_asset_name": OPTISCALER_ARM64EC_ASSET["name"],
@@ -1595,8 +1573,6 @@ class _OptiScalerMixin:
             "OptiScaler.ini",
             INSTALL_MANIFEST_FILENAME,
             *(f"renames/{name}" for name in PROXY_DLL_BACKUPS),
-            f"{ARM64EC_RUNTIME_DIR}/libxess.dll",
-            f"{ARM64EC_RUNTIME_DIR}/amd_fidelityfx_upscaler_dx12.dll",
         ]
 
     @staticmethod
@@ -1608,191 +1584,8 @@ class _OptiScalerMixin:
         except OSError:
             pass
 
-    def _http_range(self, url: str, spec: str, destination: Path, limit: int) -> str:
-        """Writes the bytes `spec` ("first-last") of url to destination and returns the answer's Content-Range. Only a partial answer (206) counts: a server that ignores Range sends the whole file."""
-        errors = []
-        request = urllib.request.Request(
-            url, headers={"Range": f"bytes={spec}", "User-Agent": "Decky-Framegen", "Accept-Encoding": "identity"},
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=OPTISCALER_DOWNLOAD_TIMEOUT) as response:
-                if response.status != 206:
-                    raise ValueError(f"HTTP {response.status} instead of a partial answer")
-                written = 0
-                with open(destination, "wb") as out_file:
-                    while True:
-                        chunk = response.read(1 << 20)
-                        if not chunk:
-                            break
-                        written += len(chunk)
-                        if written > limit:
-                            raise ValueError("the server sent more than was asked")
-                        out_file.write(chunk)
-                return response.headers.get("Content-Range", "")
-        except ValueError:
-            raise
-        except Exception as urllib_error:
-            errors.append(f"urllib: {urllib_error}")
-        if shutil.which("curl"):
-            headers = destination.with_name(destination.name + ".headers")
-            try:
-                result = subprocess.run(
-                    ["curl", "-fsSL", "--max-filesize", str(limit), "-r", spec, "-D", str(headers),
-                     "-o", str(destination), "-w", "%{http_code}", url],
-                    capture_output=True, text=True, check=False, timeout=DOWNLOAD_FALLBACK_TIMEOUT,
-                )
-                if result.returncode == 0 and result.stdout.strip() == "206":
-                    found = re.findall(r"^content-range:\s*(.+?)\s*$", headers.read_text(errors="replace"), re.I | re.M)
-                    if destination.stat().st_size <= limit:
-                        return found[-1] if found else ""
-                errors.append(f"curl: HTTP {result.stdout.strip() or '?'} {result.stderr.strip()}".strip())
-            except (OSError, subprocess.TimeoutExpired) as curl_error:
-                errors.append(f"curl: {curl_error}")
-            finally:
-                headers.unlink(missing_ok=True)
-        else:
-            errors.append("curl not installed")
-        raise RuntimeError("; ".join(errors))
-
-    def _remote_zip_extract(self, url: str, wanted: dict, work_dir: Path) -> None:
-        """Writes the zip members named in wanted ({member: destination}) of the zip at url, reading only the
-        central directory and those members through range requests."""
-        # The size first: GitHub's release CDN refuses suffix ranges ("bytes=-N") with 501.
-        tail_path = work_dir / ".zip-tail"
-        content_range = self._http_range(url, "0-0", tail_path, 1)
-        match = re.fullmatch(r"bytes 0-0/(\d+)", content_range.strip())
-        if not match:
-            raise RuntimeError(f"unexpected Content-Range: {content_range!r}")
-        total = int(match.group(1))
-        tail_start = max(total - REMOTE_ZIP_TAIL_BYTES, 0)
-        self._http_range(url, f"{tail_start}-{total - 1}", tail_path, total - tail_start)
-        tail = tail_path.read_bytes()
-        if len(tail) != total - tail_start:
-            raise RuntimeError("the end of the zip came back incomplete")
-        eocd = tail.rfind(b"PK\x05\x06")
-        if eocd < 0 or len(tail) - eocd < 22:
-            raise RuntimeError("the zip's end of central directory wasn't found")
-        entry_count, directory_size, directory_offset = struct.unpack("<HII", tail[eocd + 10:eocd + 20])
-        if 0xFFFF == entry_count or 0xFFFFFFFF in (directory_size, directory_offset):
-            raise RuntimeError("ZIP64 archives aren't supported")
-        if directory_size > REMOTE_ZIP_MAX_DIRECTORY:
-            raise RuntimeError("the zip's central directory is too large")
-        if directory_offset >= tail_start and directory_offset + directory_size <= tail_start + eocd:
-            directory = tail[directory_offset - tail_start:directory_offset - tail_start + directory_size]
-        else:
-            directory_path = work_dir / ".zip-directory"
-            self._http_range(url, f"{directory_offset}-{directory_offset + directory_size - 1}", directory_path, directory_size)
-            directory = directory_path.read_bytes()
-
-        entries = {}
-        position = 0
-        while position + 46 <= len(directory) and directory[position:position + 4] == b"PK\x01\x02":
-            flags, method = struct.unpack("<HH", directory[position + 8:position + 12])
-            crc, compressed, size, name_length, extra_length, comment_length = struct.unpack(
-                "<IIIHHH", directory[position + 16:position + 34])
-            local_offset, = struct.unpack("<I", directory[position + 42:position + 46])
-            raw_name = directory[position + 46:position + 46 + name_length]
-            name = raw_name.decode("utf-8" if flags & 0x800 else "cp437", errors="replace")
-            entries[name] = (flags, method, crc, compressed, size, local_offset)
-            position += 46 + name_length + extra_length + comment_length
-
-        for member, destination in wanted.items():
-            if member not in entries:
-                raise RuntimeError(f"{member} isn't in the zip")
-            flags, method, crc, compressed, size, local_offset = entries[member]
-            if flags & 0x1:
-                raise RuntimeError(f"{member} is encrypted")
-            if method not in (0, 8):
-                raise RuntimeError(f"{member} uses an unsupported compression method ({method})")
-            if 0xFFFFFFFF in (compressed, size, local_offset) or size > REMOTE_ZIP_MAX_MEMBER:
-                raise RuntimeError(f"{member} is too large")
-            header_path = work_dir / ".zip-header"
-            self._http_range(url, f"{local_offset}-{local_offset + 29}", header_path, 30)
-            header = header_path.read_bytes()
-            if len(header) != 30 or header[:4] != b"PK\x03\x04":
-                raise RuntimeError(f"{member}'s local header wasn't found")
-            name_length, extra_length = struct.unpack("<HH", header[26:30])
-            data_start = local_offset + 30 + name_length + extra_length
-            packed_path = work_dir / ".zip-member"
-            if compressed:
-                self._http_range(url, f"{data_start}-{data_start + compressed - 1}", packed_path, compressed)
-            else:
-                packed_path.write_bytes(b"")
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            inflater = zlib.decompressobj(-15) if method == 8 else None
-            checksum = 0
-            written = 0
-            with open(packed_path, "rb") as packed, open(destination, "wb") as out_file:
-                while True:
-                    chunk = packed.read(1 << 20)
-                    if not chunk:
-                        break
-                    data = inflater.decompress(chunk, (1 << 24)) if inflater else chunk
-                    while True:
-                        written += len(data)
-                        if written > size:
-                            raise RuntimeError(f"{member} is larger than the zip says")
-                        checksum = zlib.crc32(data, checksum)
-                        out_file.write(data)
-                        if not inflater or not inflater.unconsumed_tail:
-                            break
-                        data = inflater.decompress(inflater.unconsumed_tail, (1 << 24))
-                if inflater:
-                    data = inflater.flush()
-                    written += len(data)
-                    checksum = zlib.crc32(data, checksum)
-                    out_file.write(data)
-            if written != size or checksum != crc:
-                raise RuntimeError(f"{member} didn't unpack correctly")
-
-    _hlx_failed_at = 0.0
-
-    def _hlx_fsr4_cache(self) -> Path | None:
-        """HLX FSR 4's files in bin/helixsr-<version>/, read out of HelixSR's release zip the first time.
-        None when they can't be fetched; that is tried again ten minutes later."""
-        cache_dir = self._get_bin_dir() / HELIXSR_ARM_CACHE_DIRNAME
-        missing = {}
-        for member, relative, sha256 in HELIXSR_ARM_FILES:
-            cached = cache_dir / relative
-            if not (cached.is_file() and self._file_sha256(cached) == sha256):
-                missing[member] = (relative, sha256)
-        if not missing:
-            return cache_dir
-        if time.time() - _OptiScalerMixin._hlx_failed_at < 600:
-            return None
-        cache_dir.parent.mkdir(parents=True, exist_ok=True)
-        work_dir = Path(tempfile.mkdtemp(prefix=".helixsr-", dir=str(cache_dir.parent)))
-        try:
-            fetched = {member: work_dir / "files" / relative for member, (relative, _) in missing.items()}
-            self._remote_zip_extract(HELIXSR_ARM_ZIP_URL, fetched, work_dir)
-            for member, (relative, sha256) in missing.items():
-                if self._file_sha256(fetched[member]) != sha256:
-                    raise RuntimeError(f"{relative} doesn't match its SHA256")
-            for member, (relative, _) in missing.items():
-                (cache_dir / relative).parent.mkdir(parents=True, exist_ok=True)
-                os.replace(fetched[member], cache_dir / relative)
-            decky.logger.info(f"HLX FSR 4 (HelixSR {HELIXSR_ARM_VERSION}) fetched into {cache_dir}")
-            return cache_dir
-        except Exception as exc:
-            _OptiScalerMixin._hlx_failed_at = time.time()
-            decky.logger.warning(f"HLX FSR 4 not available, OptiScaler goes in without it: {exc}")
-            return None
-        finally:
-            shutil.rmtree(work_dir, ignore_errors=True)
-
-    def _add_hlx_fsr4(self, bundle: Path) -> list[str]:
-        """Copies HLX FSR 4 (and HelixSR's license) into an OptiScaler bundle. Returns the files that games get."""
-        cache_dir = self._hlx_fsr4_cache()
-        if cache_dir is None:
-            return []
-        for _, relative, _ in HELIXSR_ARM_FILES:
-            target = bundle / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            self._copy_contents(cache_dir / relative, target)
-        return [relative for _, relative, _ in HELIXSR_ARM_FILES if relative.startswith(ARM64EC_RUNTIME_DIR + "/")]
-
     def _extract_arm64ec_optiscaler(self) -> dict:
-        """~/fgmod from the pinned ARM64EC build: the proxy (and its renamed copies), its ini and the runtimes folder."""
+        """~/fgmod from the pinned ARM64EC build: the proxy (and its renamed copies) and its ini."""
         asset = OPTISCALER_ARM64EC_ASSET
         final_extract_path = Path(decky.HOME) / "fgmod"
         staging_path = None
@@ -1823,8 +1616,6 @@ class _OptiScalerMixin:
 
             if not (staging_path / "OptiScaler.dll").is_file():
                 raise RuntimeError(f"{asset['name']} has no OptiScaler.dll.")
-            hlx_files = self._add_hlx_fsr4(staging_path)
-            runtime_files.extend(hlx_files)
             if not self._create_renamed_copies(staging_path / "OptiScaler.dll", staging_path / "renames"):
                 raise RuntimeError("Failed to prepare renamed OptiScaler proxies.")
             ini_file = staging_path / "OptiScaler.ini"
@@ -1842,7 +1633,6 @@ class _OptiScalerMixin:
                     "source": "pinned",
                 },
                 "runtime_files": sorted(runtime_files),
-                "hlx_fsr4": {"version": HELIXSR_ARM_VERSION} if hlx_files else {},
                 "selected_default_variant": ARM64EC_VARIANT,
             })
 
@@ -1881,6 +1671,28 @@ class _OptiScalerMixin:
             if path.is_file() and path.name in ARM64EC_RUNTIME_NAMES
         ]
 
+    def _arm64ec_remove_runtime_files(self, directory: Path, keep: set = frozenset()) -> list[str]:
+        """Takes out the runtime files an earlier patch put in the game (the marker's list, see _arm64ec_runtime_files)
+        except those in keep, then the folders of the runtimes folder left empty."""
+        removed = []
+        for relative in self._arm64ec_runtime_files(directory):
+            path = directory / relative
+            if relative not in keep and path.is_file() and not path.is_symlink():
+                path.unlink()
+                removed.append(relative)
+        runtime_dir = directory / ARM64EC_RUNTIME_DIR
+        if runtime_dir.is_dir() and not runtime_dir.is_symlink():
+            for folder in sorted((p for p in runtime_dir.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+                try:
+                    folder.rmdir()   # only when nothing else is in it
+                except OSError:
+                    pass
+            try:
+                runtime_dir.rmdir()
+            except OSError:
+                pass
+        return removed
+
     def _arm64ec_patch_directory(self, directory: Path, dll_name: str) -> dict:
         if dll_name not in ARM64EC_PROXY_NAMES:
             return {
@@ -1893,14 +1705,9 @@ class _OptiScalerMixin:
             return {"status": "error", "message": "OptiScaler bundle missing. Patch again."}
         manifest = self._load_install_manifest(fgmod_path)
         runtime_files = [str(name) for name in manifest.get("runtime_files") or []]
-        if (manifest.get("hlx_fsr4") or {}).get("version") != HELIXSR_ARM_VERSION:
-            # HLX FSR 4 couldn't be fetched when ~/fgmod was unpacked: it's added now when it can be.
-            hlx_files = self._add_hlx_fsr4(fgmod_path)
-            if hlx_files:
-                runtime_files = sorted(set(runtime_files) | set(hlx_files))
-                manifest.update(runtime_files=runtime_files, hlx_fsr4={"version": HELIXSR_ARM_VERSION})
-                self._write_json_file(self._install_manifest_path(fgmod_path), manifest)
         try:
+            # An earlier patch's runtimes the bundle no longer has (leeford's x64 runtimes, HLX FSR 4) go first.
+            self._arm64ec_remove_runtime_files(directory, keep=set(runtime_files))
             backed_up_proxies = self._backup_preexisting_proxy_files(directory, fgmod_path)
             if backed_up_proxies:
                 decky.logger.info(f"Backed up pre-existing proxy files: {backed_up_proxies}")
@@ -1954,22 +1761,7 @@ class _OptiScalerMixin:
                 if path.exists() and not self._is_reshade_link(path):
                     path.unlink()
                     removed_files.append(filename)
-            for relative in self._arm64ec_runtime_files(directory):
-                path = directory / relative
-                if path.is_file() and not path.is_symlink():
-                    path.unlink()
-                    removed_files.append(relative)
-            runtime_dir = directory / ARM64EC_RUNTIME_DIR
-            if runtime_dir.is_dir() and not runtime_dir.is_symlink():
-                for folder in sorted((p for p in runtime_dir.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
-                    try:
-                        folder.rmdir()   # only when nothing else is in it
-                    except OSError:
-                        pass
-                try:
-                    runtime_dir.rmdir()
-                except OSError:
-                    pass
+            removed_files.extend(self._arm64ec_remove_runtime_files(directory))
 
             # This build never sets a game's own DLLs aside: only the proxies it replaced come back.
             restored_backups = []
@@ -5280,7 +5072,8 @@ class Plugin(_OptiScalerMixin, _ReShadeMixin, _HelixSRMixin, _LsfgMixin):
     def _merge_launch_options(self, slots, include_d3dcompiler: bool) -> str:
         parts = []
         if include_d3dcompiler:
-            parts.append("d3dcompiler_47=n")
+            # On ARM64 ReShade's x64 compiler may not load into the ARM64EC process: Wine's own one then takes over.
+            parts.append("d3dcompiler_47=n,b" if HOST_ARM64 else "d3dcompiler_47=n")
         seen = set()
         for slot in slots:
             base = str(slot).replace(".dll", "")
@@ -5300,6 +5093,10 @@ class Plugin(_OptiScalerMixin, _ReShadeMixin, _HelixSRMixin, _LsfgMixin):
         selected_executable_path="",
     ):
         game = self._game_record(str(appid))
+        if HOST_ARM64:
+            refusal = self._x86_proton_refusal(str(appid), game)
+            if refusal:
+                return {"status": "error", "message": refusal}
         if game:
             try:
                 if selected_executable_path:
@@ -5363,6 +5160,38 @@ class Plugin(_OptiScalerMixin, _ReShadeMixin, _HelixSRMixin, _LsfgMixin):
                 if name and name.group(1):
                     return name.group(1)
         return ""
+
+    def _x86_proton_for_app(self, appid: str) -> str:
+        """The name of the game's compat tool when it is an x86_64 Proton (Wine run through FEX), else "".
+        Armada's own Protons carry -arm64 in their internal names (proton-experimental-arm64, proton_11-arm64,
+        proton-cachyos-11.0-arm64); a custom one is ARM64 when it has files/bin-arm64, as armada-game-launch checks.
+        With no mapping the game gets Armada's default, an ARM64 Proton."""
+        tool = self._compat_tool_for_app(str(appid))
+        if not tool or "arm64" in tool.lower():
+            return ""
+        found = self._compat_tool_vdf(tool)
+        if found:
+            vdf, text = found
+            install = re.search(r'"install_path"\s*"([^"]*)"', text)
+            tool_dir = vdf.parent / install.group(1) if install and install.group(1) else vdf.parent
+            if (tool_dir / "files" / "bin-arm64").is_dir() or (vdf.parent / "files" / "bin-arm64").is_dir():
+                return ""
+            return self._compat_tool_label(tool) or tool
+        # Steam's own Protons (proton_experimental, proton_11, proton_9, proton_hotfix) are x86_64.
+        return tool if tool.lower().startswith("proton") else ""
+
+    def _x86_proton_refusal(self, appid: str, game: dict | None) -> str:
+        """Why OptiScaler isn't put in a game set to an x86_64 Proton on ARM64: Wine there is x86_64 code run
+        through FEX, which can't load the ARM64EC build, so the game wouldn't start."""
+        tool = self._x86_proton_for_app(appid)
+        if not tool:
+            return ""
+        name = (game or {}).get("name") or f"App {appid}"
+        return (
+            f"{name} is set to {tool}, an x86_64 Proton: the ARM64EC OptiScaler doesn't load there and the game "
+            "wouldn't start. In the game's Properties → Compatibility pick an ARM64 Proton (Proton Experimental "
+            "ARM64, Proton 11 ARM64 or Proton-CachyOS ARM64), then press Patch again."
+        )
 
     def _compat_tool_vdf(self, tool_name: str) -> tuple[Path, str] | None:
         """(compatibilitytool.vdf, its text) of a custom compat tool, or None when it isn't installed there."""
@@ -5927,11 +5756,7 @@ class Plugin(_OptiScalerMixin, _ReShadeMixin, _HelixSRMixin, _LsfgMixin):
                 raise RuntimeError("Can't write " + ", ".join(blocked) + ". Install the update from Decky's settings instead.")
             package = json.loads(files.get(plugin_dir / "package.json") or (plugin_dir / "package.json").read_bytes())
             binaries = self._host_binaries(package.get("remote_binary") or [])
-            # HLX FSR 4's files (ARM64) stay too: they come out of a 295 MB zip.
-            keep = release_files | {plugin_dir / "bin" / b["name"] for b in binaries} | {
-                plugin_dir / "bin" / HELIXSR_ARM_CACHE_DIRNAME / relative for _, relative, _ in HELIXSR_ARM_FILES
-            }
-            self._remove_obsolete_plugin_files(plugin_dir, keep)
+            self._remove_obsolete_plugin_files(plugin_dir, release_files | {plugin_dir / "bin" / b["name"] for b in binaries})
             self._fetch_remote_binaries(plugin_dir / "bin", binaries)
             # main.py last: if anything fails before it, the plugin that runs is still the old one.
             for path in sorted(files, key=lambda p: (p == plugin_dir / "main.py", p == plugin_dir / "dist" / "index.js")):
@@ -5971,8 +5796,8 @@ class Plugin(_OptiScalerMixin, _ReShadeMixin, _HelixSRMixin, _LsfgMixin):
         names = {entry["name"] for entry in self._load_remote_binary_manifest()}
         for path in bin_dir.iterdir():
             if path.is_dir():
-                # HLX FSR 4's files from an older HelixSR, and what an interrupted fetch left.
-                if path.name.startswith(("helixsr-", ".helixsr-")) and path.name != HELIXSR_ARM_CACHE_DIRNAME:
+                # HLX FSR 4's files that 2.1.x read out of HelixSR's zip for ARM64.
+                if path.name.startswith(("helixsr-", ".helixsr-")):
                     shutil.rmtree(path, ignore_errors=True)
                 continue
             if path.name in names:
@@ -6031,13 +5856,16 @@ class Plugin(_OptiScalerMixin, _ReShadeMixin, _HelixSRMixin, _LsfgMixin):
         current_launch_options="",
     ) -> dict:
         """Install OptiScaler + ReShade engines if missing, then patch the chosen Steam
-        game with BOTH (ReShade on dxgi, Frame Generation on winmm) in one shot."""
+        game with BOTH (ReShade on dxgi, Frame Generation on winmm) in one shot.
+        On ARM64 it is OptiScaler alone (see _patch_all_arm64)."""
         try:
             game = self._game_record(str(appid))
             if not game:
                 return {"status": "error", "message": self._game_not_found_message(str(appid))}
             if self._is_game_running(game):
                 return {"status": "error", "message": "Close the game before patching."}
+            if HOST_ARM64:
+                return await self._patch_all_arm64(game, str(appid), current_launch_options)
             if FSR4_VARIANTS.get(str(fsr4_variant or ""), {}).get("helixsr"):
                 try:
                     self._helixsr_built_dll()
@@ -6097,6 +5925,40 @@ class Plugin(_OptiScalerMixin, _ReShadeMixin, _HelixSRMixin, _LsfgMixin):
         except Exception as exc:
             decky.logger.error(f"[JediReFrameShade] patch_all_game failed for {appid}: {exc}")
             return {"status": "error", "message": str(exc)}
+
+    async def _patch_all_arm64(self, game: dict, appid: str, current_launch_options: str) -> dict:
+        """What Armada's OptiScaler plugin does: the ARM64EC build as dxgi.dll next to the game's executable and
+        WINEDLLOVERRIDES="dxgi=n,b". Whatever an earlier patch left (ReShade, the 2.0-2.1 build and its runtimes
+        on winmm) comes out first: ReShade's x64 DLLs aren't known to start in an ARM64EC game, so on ARM64 it is
+        only applied by hand (Advanced controls)."""
+        cleanup = await self.unpatch_all_game(appid, current_launch_options)
+        if cleanup.get("status") != "success":
+            return {"status": "error", "message": f"Could not clean the game first: {cleanup.get('message')}"}
+        error = await self._ensure_fgmod(ARM64EC_VARIANT)
+        if error:
+            return {"status": "error", "message": error}
+        target_dir, target_exe = self._guess_patch_target(game)
+        # After the cleanup: a game an older release patched on an x86_64 Proton starts again.
+        refusal = self._x86_proton_refusal(appid, game)
+        if refusal:
+            return {"status": "error", "message": refusal, "launch_options": cleanup.get("launch_options") or ""}
+        pr = await self.patch_game(
+            appid, ARM64EC_PROXY_DEFAULT, cleanup.get("launch_options") or "", ARM64EC_VARIANT,
+            str(target_exe) if target_exe else "",
+        )
+        if pr.get("status") != "success":
+            return {"status": "error", "message": f"OptiScaler patch failed: {pr.get('message')}"}
+        return {
+            "status": "success",
+            "appid": appid,
+            "name": game["name"],
+            "target_dir": pr.get("target_dir") or (str(target_dir) if target_dir else None),
+            "launch_options": self._merge_launch_options([ARM64EC_PROXY_DEFAULT], False),
+            "message": (
+                f"Patched {game['name']} with OptiScaler (SGSR 2). In the game's graphics settings turn on "
+                "DLSS, FSR or XeSS: OptiScaler replaces it. Insert opens its menu."
+            ),
+        }
 
     # ── Full removal: every folder of the game, every file the mods put there ─────
     def _game_mod_dirs(self, game: dict) -> tuple[list[Path], list[Path]]:

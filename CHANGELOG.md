@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.2.0
+
+Games patched by 2.1.x on an AYN Odin 3 (Adreno 830) didn't start, and frame generation didn't show up. This release switches to the setups Armada's own store plugins use. **Press Patch again on games patched by 2.1.x.**
+
+### Changed
+- **OptiScaler on ARM64** is now [Sloptiscaler](https://github.com/justradical/Sloptiscaler)'s ARM64EC build (OptiScaler 10.0.0.1 with SGSR 2, `f80e4da3`, SHA‑256 pinned), the one Armada's OptiScaler plugin installs. It goes in as `dxgi.dll` with `WINEDLLOVERRIDES="dxgi=n,b"`. Turn on DLSS, FSR or XeSS in the game's settings: OptiScaler runs SGSR 2 instead.
+- **Patch** on ARM64 is OptiScaler only. It first takes out what 2.0–2.1.x put in the game (the older build on `winmm.dll`, its `OptiScaler/` runtimes, HLX FSR 4 and ReShade). ReShade stays in Advanced controls as an experiment, with a warning.
+- **Lossless Scaling FG**: `~/.jedi-lsfg` now goes in front of Armada's `armada-game-launch`, and lsfg-vk presents with FIFO (VSync), the setup that worked on Armada ([armada#509](https://github.com/armada-os/armada/issues/509)). It also sets `ENABLE_GAMESCOPE_WSI=0`: in Game Mode gamescope's WSI layer otherwise takes the game's frames past lsfg-vk, so none are generated. Games that had it after the Armada wrapper are fixed when picked in the panel.
+- OptiScaler writes `OptiScaler.log` next to the game's executable on ARM64, to find out why a game doesn't start.
+- On ARM64, `d3dcompiler_47` is overridden as `n,b`, so Wine's own is used when no native one is there.
+
+### Fixed
+- On ARM64, **Patch** no longer puts OptiScaler in a game set to an x86_64 Proton (Wine through FEX), where the ARM64EC build stops the game from starting. It still takes out what older releases put there, and tells you to pick an ARM64 Proton in the game's Properties → Compatibility.
+
+### Removed
+- **HLX FSR 4** on ARM64: it needs x64 FidelityFX runtimes the working ARM64EC build can't load, and Adreno 830 has had Turnip compute crashes and GPU hangs ([armada#748](https://github.com/armada-os/armada/issues/748), [armada#863](https://github.com/armada-os/armada/issues/863)). Its files are deleted from `bin/`.
+
 ## 2.1.1
 
 ### Fixed

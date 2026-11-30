@@ -4,10 +4,12 @@ MAKO FG needs MAKO's x86_64-only host, so ARM64 gets the frame generation Armada
 lsfg-vk (MIT, PancakeTAS/lsfg-vk) built for aarch64 by Janleyx/decky-lsfg-vk-for-Ayn-Odin-2. The layer reads its
 shaders from Lossless.dll, which comes with Lossless Scaling on Steam (paid).
 
-Same launch option as MAKO on x86_64: `~/.jedi-lsfg` right before `%command%`. For a game turned on, that wrapper
+Same launch option as MAKO on x86_64: `~/.jedi-lsfg` before `%command%` (on Armada before its armada-game-launch,
+the order Armada's users found to work). For a game turned on, that wrapper
 exports ENABLE_JEDI_LSFG (the layer loads only with it), LSFG_CONFIG and LSFG_PROCESS=jedi-<appid>, the [[game]]
-entry of the config this service writes. lsfg-vk rereads the config when it changes, so a new multiplier applies
-to a running game.
+entry of the config this service writes, and ENABLE_GAMESCOPE_WSI=0: in Game Mode gamescope's WSI layer otherwise
+takes the frames past lsfg-vk. lsfg-vk rereads the config when it changes, so a new multiplier applies to a running
+game.
 """
 
 from __future__ import annotations
@@ -39,6 +41,9 @@ MULTIPLIER_MAX = 4
 # decky-lsfg-vk's defaults for handhelds: optical flow at 80% resolution, lsfg-vk's lighter network.
 FLOW_SCALE = 0.8
 PERFORMANCE_MODE = True
+# lsfg-vk presents in the game's own mode unless told; on Armada frame generation showed up only with FIFO (VSync)
+# or Mailbox (armada-os/armada#509, AYN Thor and Odin 3).
+PRESENT_MODE = "fifo"
 LOSSLESS_DLL_RELATIVE = Path("steamapps") / "common" / "Lossless Scaling" / LOSSLESS_DLL_FILENAME
 
 
@@ -127,6 +132,7 @@ class ArmLayerService(BaseService):
                 f"multiplier = {entry['multiplier']}",
                 f"flow_scale = {FLOW_SCALE}",
                 f"performance_mode = {'true' if PERFORMANCE_MODE else 'false'}",
+                f"experimental_present_mode = {self._toml_string(PRESENT_MODE)}",
             ])
         return "\n".join(lines) + "\n"
 
@@ -158,6 +164,9 @@ class ArmLayerService(BaseService):
             f'  LSFG_PROCESS="{PROFILE_PREFIX}$appid"',
             f"  {ENABLE_ENV}=1",
             f"  export LSFG_CONFIG LSFG_PROCESS {ENABLE_ENV}",
+            "  # Gamescope's WSI layer hands the game's frames to gamescope past lsfg-vk, so none are generated",
+            "  # (lsfg-vk's troubleshooting guide; the build validated on the AYN Odin 3, razoomnik/lsfg-vk2-arm64-odin3).",
+            "  ENABLE_GAMESCOPE_WSI=0; export ENABLE_GAMESCOPE_WSI",
             "  # Another lsfg-vk layer (decky-lsfg-vk) on the same swapchain would generate frames twice.",
         ])
         for name in COMPETING_LSFG_DISABLE_ENVS:
