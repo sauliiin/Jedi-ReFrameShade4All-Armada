@@ -129,7 +129,7 @@ At runtime both mods hook the DXGI swap‑chain — ReShade for post‑processin
 ## Installation
 
 ### Option A — sideload the release zip (easiest)
-1. Download `Jedi-ReFrameShade4All-Armada-<version>.zip` from the project's [Releases](https://github.com/sauliiin/Jedi-ReFrameShade4All-Armada/releases).
+1. Download `Jedi-ReFrameShade4All-<version>.zip` from the project's [Releases](https://github.com/sauliiin/Jedi-ReFrameShade4All-Armada/releases).
 2. In Decky: ⚙ → **Developer Mode** → **Install Plugin from ZIP**, and pick the zip. The zip has one top folder and a plain version number, the layout the Armada Store expects for Decky plugins.
 3. Open the plugin, pick a Steam game and press **Patch All**.
 

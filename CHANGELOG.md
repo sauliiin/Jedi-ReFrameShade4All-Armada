@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.1.1
+
+### Fixed
+- **Plugin Update** from 2.0.0 stopped with "Can't write plugin.json": Decky keeps that file read-only, and 2.1.0 had changed it. plugin.json is back to 2.0.0's, and from now on the updater keeps the installed plugin.json when a release only changes its store text.
+
+### Changed
+- The release zip is now `Jedi-ReFrameShade4All-<version>.zip`. This release also carries it as `Jedi-ReFrameShade4All-Armada-2.1.1.zip`, the name 2.0.0 and 2.1.0 look for.
+
 ## 2.1.0
 
 ### Added

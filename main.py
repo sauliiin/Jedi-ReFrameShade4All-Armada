@@ -362,7 +362,8 @@ OPTISCALER_BASE_CONFIG_OVERRIDES = {"Hotfix.CheckForUpdate": "false"}
 
 # Plugin self-update: the newest release of this plugin on GitHub, installed by Decky's own installer.
 PLUGIN_RELEASES_API = "https://api.github.com/repos/sauliiin/Jedi-ReFrameShade4All-Armada/releases?per_page=20"
-PLUGIN_ZIP_RE = re.compile(r"^Jedi-ReFrameShade4All-Armada-(\d+(?:\.\d+)+)\.zip$")
+# From 2.1.1 the release zip is Jedi-ReFrameShade4All-<version>.zip; 2.0.0 and 2.1.0 only find the -Armada- name.
+PLUGIN_ZIP_RE = re.compile(r"^Jedi-ReFrameShade4All(?:-Armada)?-(\d+(?:\.\d+)+)\.zip$")
 PLUGIN_UPDATE_CACHE_SECONDS = 600
 
 # HelixSR (https://github.com/lonewolf0622/HelixSR): NVIDIA's DLSS Model E network on AMD GPUs.
@@ -5903,6 +5904,21 @@ class Plugin(_OptiScalerMixin, _ReShadeMixin, _HelixSRMixin, _LsfgMixin):
                     if target.is_file() and self._file_sha256(target) == hashlib.sha256(data).hexdigest():
                         continue
                     files[target] = data
+            # Decky keeps plugin.json root-owned (its flags decide whether the backend runs as root), so it can't be
+            # rewritten from here. A release that only changes its store text keeps the installed one; a new name,
+            # new flags or a new API version need Decky's installer.
+            manifest = plugin_dir / "plugin.json"
+            if manifest in files and manifest.exists() and not os.access(manifest, os.W_OK):
+                try:
+                    installed_manifest = json.loads(manifest.read_text(encoding="utf-8"))
+                    release_manifest = json.loads(files[manifest])
+                except ValueError:
+                    installed_manifest, release_manifest = None, {}
+                if isinstance(installed_manifest, dict) and isinstance(release_manifest, dict) and all(
+                    installed_manifest.get(key) == release_manifest.get(key) for key in ("name", "flags", "api_version")
+                ):
+                    decky.logger.info("[JediReFrameShade] plugin.json is read-only; keeping the installed one")
+                    del files[manifest]
             blocked = [
                 str(path.relative_to(plugin_dir)) for path in files
                 if not (os.access(path, os.W_OK) if path.exists() else os.access(self._existing_parent(path), os.W_OK))
