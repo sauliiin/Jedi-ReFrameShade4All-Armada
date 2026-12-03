@@ -17,3 +17,6 @@ __pycache__/
 *.log
 .vscode/
 .idea/
+
+# MAKO ARM64 build output (tools/mako-arm64/build.sh)
+tools/mako-arm64/out/

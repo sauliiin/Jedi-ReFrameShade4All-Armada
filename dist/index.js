@@ -380,6 +380,7 @@ const getLsfgStatus = callable("get_lsfg_status");
 const enableLsfg = callable("enable_lsfg");
 const disableLsfg = callable("disable_lsfg");
 const setLsfgTargetFps = callable("set_lsfg_target_fps");
+const setLsfgEngine = callable("set_lsfg_engine");
 // A newer MAKO Renderer is only offered: the backend never updates an installed one by itself.
 const getMakoUpdateStatus = callable("get_mako_update_status");
 const updateMakoRenderer = callable("update_mako_renderer");
@@ -388,8 +389,15 @@ const LSFG_FPS_MIN = 60;
 const LSFG_FPS_MAX = 120;
 const LSFG_SAVE_DEBOUNCE_MS = 300;
 const LSFG_FPS_NOTCHES = [60, 90, 120].map((value, notchIndex) => ({ notchIndex, label: String(value), value }));
-// ARM64 (Armada): lsfg-vk with Lossless.dll instead of MAKO, one frame multiplier per game. lsfg-vk rereads its
-// config, so a new multiplier reaches a running game.
+// ARM64 (Armada): Lossless Scaling's frame generation instead of MAKO FG, one frame multiplier per game, through
+// MAKO Renderer 4.6.0 (reads the default Lossless Scaling branch) or lsfg-vk (needs its "lsfg-vk" beta branch).
+// Both reread their config, so a new multiplier reaches a running game.
+const LSFG_ENGINE_MAKO = "mako";
+const LSFG_ENGINE_OPTIONS = [
+    { data: LSFG_ENGINE_MAKO, label: "MAKO 4.6.0" },
+    { data: "lsfg-vk", label: "lsfg-vk" },
+];
+const lsfgEngineLabel = (engine) => LSFG_ENGINE_OPTIONS.find((o) => o.data === engine)?.label || engine;
 const LSFG_MULTIPLIER_MIN = 2;
 const LSFG_MULTIPLIER_MAX = 4;
 const LSFG_MULTIPLIER_NOTCHES = [2, 3, 4].map((value, notchIndex) => ({ notchIndex, label: `${value}×`, value }));
@@ -812,6 +820,8 @@ function SteamGameCombinedSection({ fsr4Variant, appid, setAppid, addon, advance
     }, [liteBoxVisible]);
     const [lsfg, setLsfg] = SP_REACT.useState(null);
     const [lsfgFps, setLsfgFps] = SP_REACT.useState(LSFG_FPS_MIN);
+    // ARM64: the engine the game runs frame generation with, or will once it is turned on.
+    const [lsfgEngine, setLsfgEngineState] = SP_REACT.useState(LSFG_ENGINE_MAKO);
     const lsfgSaveTimer = SP_REACT.useRef(null);
     const [makoUpdate, setMakoUpdate] = SP_REACT.useState(null);
     // The game picked last: an answer for an earlier pick that arrives late is dropped.
@@ -836,6 +846,8 @@ function SteamGameCombinedSection({ fsr4Variant, appid, setAppid, addon, advance
             }
             setLsfg({ ...r, enabled: on });
             setLsfgFps(r.target_fps);
+            if (r.engine)
+                setLsfgEngineState(r.engine);
             // GitHub answers are cached for 10 minutes, so picking games doesn't ask it each time.
             if (r.renderer_installed && x86Extras)
                 void getMakoUpdateStatus(false).then((u) => setMakoUpdate(u?.update_available ? u : null)).catch(() => { });
@@ -862,22 +874,55 @@ function SteamGameCombinedSection({ fsr4Variant, appid, setAppid, addon, advance
                     say.fail(r.message || `Could not turn ${fgName} off.`);
                 return;
             }
-            if (!lsfg?.renderer_installed)
-                say.progress(arm64 ? "Installing lsfg-vk…" : "Installing MAKO Renderer…");
+            const makoEngine = !arm64 || lsfgEngine === LSFG_ENGINE_MAKO;
+            if (!(arm64 ? (makoEngine ? lsfg?.mako_installed : lsfg?.lsfg_installed) : lsfg?.renderer_installed))
+                say.progress(makoEngine ? "Installing MAKO Renderer…" : "Installing lsfg-vk…");
             const nonSteam = !!games.find((g) => g.appid === appid)?.non_steam;
-            const r = await enableLsfg(appid, lsfgFps, nonSteam);
+            const r = arm64 ? await enableLsfg(appid, lsfgFps, nonSteam, lsfgEngine) : await enableLsfg(appid, lsfgFps, nonSteam);
             if (r.status !== "success") {
                 say.fail(r.message || `Could not turn ${fgName} on.`);
                 return;
             }
             SteamClient.Apps.SetAppLaunchOptions(id, withLsfgWrapper(current, true));
-            setLsfg({ ...lsfg, renderer_installed: true, enabled: true });
+            const installed = arm64 ? (makoEngine ? { mako_installed: true } : { lsfg_installed: true }) : {};
+            setLsfg({ ...lsfg, ...installed, renderer_installed: true, enabled: true, engine: r.engine || lsfg?.engine });
             setLsfgFps(r.target_fps);
-            say.ok(arm64 ? `Frame generation on (${r.target_fps}×). Start the game.` : "MAKO on.");
+            say.ok(arm64 ? `Frame generation on (${lsfgEngineLabel(r.engine || lsfgEngine)}, ${r.target_fps}×). Start the game.` : "MAKO on.");
         }
         catch (e) {
             say.fail(String(e));
             await logError(`SteamGameCombinedSection -> lsfg toggle: ${String(e)}`);
+        }
+        finally {
+            setBusy(false);
+        }
+    };
+    // ARM64: picking the engine of a game that is off only chooses the one turning it on uses.
+    const handleLsfgEngine = async (engine) => {
+        if (!appid || engine === lsfgEngine)
+            return;
+        const previous = lsfgEngine;
+        setLsfgEngineState(engine);
+        if (!lsfg?.enabled)
+            return;
+        try {
+            setBusy(true);
+            const makoEngine = engine === LSFG_ENGINE_MAKO;
+            if (!(makoEngine ? lsfg?.mako_installed : lsfg?.lsfg_installed))
+                say.progress(makoEngine ? "Installing MAKO Renderer…" : "Installing lsfg-vk…");
+            const r = await setLsfgEngine(appid, engine);
+            if (r.status !== "success") {
+                setLsfgEngineState(previous);
+                say.fail(r.message || "Could not change the frame generation engine.");
+                return;
+            }
+            setLsfg({ ...lsfg, engine: r.engine, ...(makoEngine ? { mako_installed: true } : { lsfg_installed: true }) });
+            say.ok(`Frame generation: ${lsfgEngineLabel(r.engine)}. It applies from the game's next start.`);
+        }
+        catch (e) {
+            setLsfgEngineState(previous);
+            say.fail(String(e));
+            await logError(`SteamGameCombinedSection -> lsfg engine: ${String(e)}`);
         }
         finally {
             setBusy(false);
@@ -1256,12 +1301,18 @@ function SteamGameCombinedSection({ fsr4Variant, appid, setAppid, addon, advance
                     "ReShade: ",
                     window.SP_REACT.createElement("span", { style: { color: status.reshade_present ? COLORS.ok : undefined } }, status.reshade_present ? (advanced && status.reshade_slot ? `On · ${status.reshade_slot}` : "On") : "Off")),
                 status.helixsr && window.SP_REACT.createElement(HelixSRGameStatus, { info: status.helixsr })))),
+        appid && lsfg && arm64 && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
+            window.SP_REACT.createElement(DFL.DropdownItem, { label: "FG engine", rgOptions: LSFG_ENGINE_OPTIONS, selectedOption: lsfgEngine, disabled: busy, onChange: (o) => void handleLsfgEngine(o.data) }))),
         appid && lsfg && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
             window.SP_REACT.createElement(DFL.ToggleField, arm64
-                ? { label: "Lossless Scaling FG", description: lsfg.dll_problem
-                    // lsfg-vk exits the game at start when the DLL lacks its shaders, so the plugin holds it off.
-                    ? window.SP_REACT.createElement("span", { style: { color: COLORS.warn } }, "Lossless Scaling lacks lsfg-vk's shaders, which would close the game. In Steam, set its beta branch to \"lsfg-vk\".")
-                    : lsfg.lossless_dll ? "lsfg-vk frame generation (ARM64)." : "lsfg-vk frame generation. Needs Lossless Scaling from Steam, \"lsfg-vk\" beta branch.", checked: lsfg.enabled, disabled: busy, onChange: (v) => void handleLsfgToggle(v) }
+                ? { label: "Lossless Scaling FG", description: lsfgEngine === LSFG_ENGINE_MAKO
+                    ? (lsfg.mako_problem
+                        ? window.SP_REACT.createElement("span", { style: { color: COLORS.warn } }, "Needs Lossless Scaling from Steam (default branch).")
+                        : "MAKO frame generation (ARM64), Lossless Scaling's default branch. If it can't start, the game runs without it.")
+                    : lsfg.dll_problem
+                        // lsfg-vk exits the game at start when the DLL lacks its shaders, so the plugin holds it off.
+                        ? window.SP_REACT.createElement("span", { style: { color: COLORS.warn } }, "Lossless Scaling lacks lsfg-vk's shaders, which would close the game. In Steam, set its beta branch to \"lsfg-vk\", or use MAKO.")
+                        : lsfg.lossless_dll ? "lsfg-vk frame generation (ARM64)." : "lsfg-vk frame generation. Needs Lossless Scaling from Steam, \"lsfg-vk\" beta branch.", checked: lsfg.enabled, disabled: busy, onChange: (v) => void handleLsfgToggle(v) }
                 : { label: "MAKO", description: "MAKO FG frame generation.", checked: lsfg.enabled, disabled: busy, onChange: (v) => void handleLsfgToggle(v) }))),
         appid && lsfg?.enabled && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
             window.SP_REACT.createElement(DFL.SliderField, arm64

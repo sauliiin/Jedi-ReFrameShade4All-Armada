@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.3.0
+
+### Added
+- **MAKO 4.6.0 frame generation** on ARM64, beside lsfg-vk: an **FG engine** picker above the **Lossless Scaling FG** toggle chooses, per game, between MAKO and lsfg-vk. MAKO is the default. It is [MAKO Renderer](https://github.com/eugeniosegala/MAKO) `render-v4.6.0`, the last release before MAKO FG, built for ARM64 from unmodified source with vkd3d-shader 1.19 (`tools/mako-arm64/build.sh`; binaries and source archives on the `mako-render-4.6.0-arm64` release, pinned by SHA‑256).
+  - It works with **Lossless Scaling's default branch**: when the DLL has no Vulkan shaders, MAKO translates its DirectX ones (FP32).
+  - If frame generation can't start, MAKO turns it off and the game still opens.
+  - The multiplier (2×–4×) reaches a running game, as with lsfg-vk. A new engine applies from the game's next start.
+- Games turned on with 2.2.x stay on lsfg-vk. Pick MAKO 4.6.0 in **FG engine** to move one.
+
 ## 2.2.1
 
 ### Fixed

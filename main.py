@@ -313,6 +313,11 @@ ARM64_UNSUPPORTED_MESSAGE = "Not available on ARM64 (Armada): it needs an AMD GP
 # Frame generation on ARM64: lsfg-vk's layer built for aarch64 (MIT; github.com/Janleyx/decky-lsfg-vk-for-Ayn-Odin-2,
 # the build Armada's decky-lsfg-vk ships), in package.json's remote binaries.
 LSFG_ARM_LIB_NAME = "liblsfg-vk-arm64.so"
+# Or MAKO Renderer 4.6.0's layer and the vkd3d-shader 1.19 it loads, built for aarch64 from unmodified source by
+# tools/mako-arm64/build.sh (GPL-3.0-or-later and LGPL-2.1-or-later), published with their sources on this repo's
+# mako-render-4.6.0-arm64 release.
+MAKO_ARM_LIB_NAME = "libmako-render-4.6.0-arm64.so"
+VKD3D_ARM_LIB_NAME = "libvkd3d-shader-1.19-arm64.so.1"
 
 if HOST_ARM64:
     FSR4_VARIANTS = {
@@ -4700,12 +4705,13 @@ from lsfg_vk.installation import InstallationService as LsfgInstallationService
 from lsfg_vk.runtime_service import RuntimeService as LsfgRuntimeService
 from lsfg_vk.steam_service import SteamService as LsfgSteamService
 from lsfg_vk.wrapper_service import WrapperService as LsfgWrapperService
-from lsfg_vk.arm_layer import ArmLayerService as LsfgArmLayerService
+from lsfg_vk.arm_layer import ArmLayerService as LsfgArmLayerService, ENGINE_MAKO as LSFG_ENGINE_MAKO
 
 
 class _LsfgMixin:
     """MAKO FG frame generation through MAKO Renderer, one target FPS per game (the panel calls it MAKO).
-    On ARM64 (Armada) it is lsfg-vk's aarch64 layer with Lossless.dll instead, one multiplier per game (arm_layer.py).
+    On ARM64 (Armada) it is Lossless Scaling's frame generation instead, one multiplier per game, through MAKO
+    Renderer 4.6.0 or lsfg-vk built for aarch64, whichever the game is set to (arm_layer.py).
 
     The game's launch options get `~/.jedi-lsfg` before `%command%` (set by the frontend);
     that wrapper picks the game's MAKO profile from ~/.config/jedi-lsfg-vk/conf.toml.
@@ -4716,7 +4722,7 @@ class _LsfgMixin:
 
     _mako_release_cache = None
 
-    # ----- ARM64 (Armada): lsfg-vk's aarch64 layer with Lossless.dll instead of MAKO -----
+    # ----- ARM64 (Armada): Lossless Scaling's frame generation through MAKO 4.6.0 or lsfg-vk -----
 
     def _lsfg_arm(self) -> LsfgArmLayerService:
         if getattr(self, "_lsfg_arm_service", None) is None:
@@ -4733,6 +4739,42 @@ class _LsfgMixin:
             return
         arm.install_layer(source)
 
+    def _lsfg_arm_ensure_mako(self) -> None:
+        arm = self._lsfg_arm()
+        bin_dir = self._ensure_runtime_binaries([MAKO_ARM_LIB_NAME, VKD3D_ARM_LIB_NAME])
+        layer, vkd3d_shader = bin_dir / MAKO_ARM_LIB_NAME, bin_dir / VKD3D_ARM_LIB_NAME
+        for source in (layer, vkd3d_shader):
+            if not source.is_file():
+                raise RuntimeError(f"Could not download {source.name}.")
+        if (arm.mako_installed()
+                and self._file_sha256(arm.mako_lib_path) == self._file_sha256(layer)
+                and self._file_sha256(arm.vkd3d_lib_path) == self._file_sha256(vkd3d_shader)):
+            return
+        arm.install_mako(layer, vkd3d_shader)
+
+    @staticmethod
+    def _lsfg_arm_mako_message() -> str:
+        return (
+            "Lossless Scaling not found: install it from Steam (paid). MAKO reads its frame generation model from "
+            "Lossless Scaling's default branch."
+        )
+
+    def _lsfg_arm_prepare(self, engine: str) -> str:
+        """Gets this engine's layer installed and returns the Lossless Scaling DLL it reads, or says why it can't."""
+        arm = self._lsfg_arm()
+        libraries = self._steam_library_paths()
+        if engine == LSFG_ENGINE_MAKO:
+            dll = arm.find_mako_dll(libraries)
+            if not dll:
+                raise RuntimeError(self._lsfg_arm_mako_message())
+            self._lsfg_arm_ensure_mako()
+            return dll
+        dll, problem = arm.find_shader_dll(libraries)
+        if not dll:
+            raise RuntimeError(self._lsfg_arm_dll_message(problem))
+        self._lsfg_arm_ensure_layer()
+        return dll
+
     def _lsfg_arm_dll_message(self, problem: str) -> str:
         if not problem:
             return (
@@ -4748,31 +4790,44 @@ class _LsfgMixin:
     def _lsfg_arm_status(self, appid: str) -> dict:
         arm = self._lsfg_arm()
         status = arm.status(appid)
-        dll, problem = arm.find_shader_dll(self._steam_library_paths())
-        # Turned off at load (no usable DLL then, or its library not mounted yet): back on once one is there.
-        if dll and status["enabled"] and arm.current_dll() != dll:
-            arm.repair(dll)
+        libraries = self._steam_library_paths()
+        dll, problem = arm.find_shader_dll(libraries)
+        mako_dll = arm.find_mako_dll(libraries)
+        # Held off at load (no usable DLL then, or its library not mounted yet): back on once one is there.
+        if status["enabled"] and (arm.current_dll() != dll or arm.current_mako_dll() != mako_dll):
+            arm.repair(dll, mako_dll)
+        mako = status["engine"] == LSFG_ENGINE_MAKO
         return {
             "status": "success",
             "supported": True,
             "mode": "lsfg",
-            "renderer_installed": status["layer_installed"],
+            "engine": status["engine"],
+            "renderer_installed": status["mako_installed"] if mako else status["layer_installed"],
+            "mako_installed": status["mako_installed"],
+            "lsfg_installed": status["layer_installed"],
             "enabled": status["enabled"],
             "target_fps": status["multiplier"],
             "multiplier": status["multiplier"],
             "lossless_dll": dll,
             "dll_problem": "" if dll else self._lsfg_arm_dll_message(problem) if problem else "",
+            "mako_dll": mako_dll,
+            "mako_problem": "" if mako_dll else self._lsfg_arm_mako_message(),
         }
 
-    def _lsfg_arm_enable(self, appid: str, multiplier, non_steam: bool) -> dict:
+    def _lsfg_arm_enable(self, appid: str, multiplier, non_steam: bool, engine: str = "") -> dict:
         arm = self._lsfg_arm()
-        dll, problem = arm.find_shader_dll(self._steam_library_paths())
-        if not dll:
-            raise RuntimeError(self._lsfg_arm_dll_message(problem))
-        self._lsfg_arm_ensure_layer()
-        entry = arm.enable(appid, multiplier, non_steam, dll)
+        engine = arm.valid_engine(engine or arm.status(appid)["engine"])
+        dll = self._lsfg_arm_prepare(engine)
+        entry = arm.enable(appid, multiplier, non_steam, engine, dll)
         return {"status": "success", "target_fps": entry["multiplier"], "multiplier": entry["multiplier"],
-                "wrapper": arm.WRAPPER_TOKEN}
+                "engine": entry["engine"], "wrapper": arm.WRAPPER_TOKEN}
+
+    def _lsfg_arm_set_engine(self, appid: str, engine: str) -> dict:
+        arm = self._lsfg_arm()
+        engine = arm.valid_engine(engine)
+        dll = self._lsfg_arm_prepare(engine)
+        entry = arm.set_engine(appid, engine, dll)
+        return {"status": "success", "engine": entry["engine"], "multiplier": entry["multiplier"]}
 
     def _lsfg_services(self):
         if getattr(self, "_lsfg_install", None) is None:
@@ -4926,14 +4981,24 @@ class _LsfgMixin:
             decky.logger.error(f"[LSFG] status failed: {exc}")
             return {"status": "error", "message": str(exc)}
 
-    async def enable_lsfg(self, appid, target_fps=LSFG_TARGET_FPS_MIN, non_steam: bool = False) -> dict:
-        """target_fps is the frame multiplier (2-4) on ARM64."""
+    async def enable_lsfg(self, appid, target_fps=LSFG_TARGET_FPS_MIN, non_steam: bool = False, engine: str = "") -> dict:
+        """target_fps is the frame multiplier (2-4) on ARM64, and engine "mako" or "lsfg-vk" (the game's, or MAKO)."""
         try:
             if HOST_ARM64:
-                return await asyncio.to_thread(self._lsfg_arm_enable, str(appid), target_fps, non_steam)
+                return await asyncio.to_thread(self._lsfg_arm_enable, str(appid), target_fps, non_steam, str(engine or ""))
             return await asyncio.to_thread(self._lsfg_enable, str(appid), target_fps, non_steam)
         except Exception as exc:
             decky.logger.error(f"[LSFG] enable failed: {exc}")
+            return {"status": "error", "message": str(exc)}
+
+    async def set_lsfg_engine(self, appid, engine) -> dict:
+        """ARM64: moves a game that has frame generation on to MAKO ("mako") or lsfg-vk ("lsfg-vk")."""
+        if not HOST_ARM64:
+            return {"status": "error", "message": "Only on ARM64 (Armada)."}
+        try:
+            return await asyncio.to_thread(self._lsfg_arm_set_engine, str(appid), str(engine))
+        except Exception as exc:
+            decky.logger.error(f"[LSFG] engine change failed: {exc}")
             return {"status": "error", "message": str(exc)}
 
     async def disable_lsfg(self, appid) -> dict:
@@ -4966,7 +5031,7 @@ class _LsfgMixin:
             return {"status": "error", "message": str(exc)}
 
     async def set_lsfg_target_fps(self, appid, target_fps) -> dict:
-        """The frame multiplier on ARM64. lsfg-vk rereads its config, so a running game picks it up."""
+        """The frame multiplier on ARM64. MAKO and lsfg-vk reread their config, so a running game picks it up."""
         try:
             if HOST_ARM64:
                 multiplier = await asyncio.to_thread(self._lsfg_arm().set_multiplier, str(appid), target_fps)
@@ -4980,7 +5045,8 @@ class _LsfgMixin:
     def _lsfg_on_load(self) -> None:
         if HOST_ARM64:
             arm = self._lsfg_arm()
-            arm.repair(arm.lossless_dll(self._steam_library_paths()))
+            libraries = self._steam_library_paths()
+            arm.repair(arm.lossless_dll(libraries), arm.find_mako_dll(libraries))
             return
         install, _, wrapper, _ = self._lsfg_services()
         repair = wrapper.repair()

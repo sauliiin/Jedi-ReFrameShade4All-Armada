@@ -1,6 +1,6 @@
 {
   "name": "jedi-reframeshade4all-armada-decky",
-  "version": "2.2.1",
+  "version": "2.3.0",
   "description": "OptiScaler ARM64EC upscaling (SGSR 2, FSR 2/3, XeSS, HLX FSR 4) + Lossless Scaling frame generation + ReShade (with addons) for Decky on Armada (ARM64).",
   "type": "module",
   "repository": {
@@ -133,6 +133,18 @@
       "sha256hash": "2e84f8d1a1dd0344474846f6252d6f948f72caaaeab3cd316c04254be05a9949",
       "url": "https://github.com/Janleyx/decky-lsfg-vk-for-Ayn-Odin-2/releases/download/arm64-layer-3e89e54/liblsfg-vk-arm64.so",
       "name": "liblsfg-vk-arm64.so",
+      "arch": "aarch64"
+    },
+    {
+      "sha256hash": "ae58f79b0ffd2096cd3d8ab868686790b2bc1b55b73a73fd408f2f5097fd4cfc",
+      "url": "https://github.com/sauliiin/Jedi-ReFrameShade4All-Armada/releases/download/mako-render-4.6.0-arm64/libmako-render-4.6.0-arm64.so",
+      "name": "libmako-render-4.6.0-arm64.so",
+      "arch": "aarch64"
+    },
+    {
+      "sha256hash": "9c27c1cfa4ba1fc40592697bb6641564ea4d5105d870a52a4dadad8777975048",
+      "url": "https://github.com/sauliiin/Jedi-ReFrameShade4All-Armada/releases/download/mako-render-4.6.0-arm64/libvkd3d-shader-1.19-arm64.so.1",
+      "name": "libvkd3d-shader-1.19-arm64.so.1",
       "arch": "aarch64"
     }
   ]
