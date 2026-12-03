@@ -18,7 +18,6 @@ Formerly *Jedi ReFrameShade4All — Armada*. From 3.0.0 it does frame generation
 MAKO's Fractional Adaptive mode fills the gap between the game's own frame rate and the target with generated frames, in steps like 1.1×, 1.5× or 2.2×, up to 4×. A game that already runs at the target gets no generated frames. Changing the target while the game runs applies right away.
 
 - Frame generation needs a steady base: cap the game's frame rate or turn VSync on if it doesn't show up.
-- Steam's performance overlay doesn't count generated frames.
 - If MAKO can't start frame generation in a game, it keeps the game's own frames and **the game still runs**.
 
 > ⚠️ **Experimental.** MAKO doesn't support Armada itself yet. This build is made here, and the Odin 3 and Thor (Adreno 830) are experimental on Armada's Turnip driver ([armada#748](https://github.com/armada-os/armada/issues/748), [armada#863](https://github.com/armada-os/armada/issues/863)). If a game doesn't start with MAKO on, turn it off for that game.

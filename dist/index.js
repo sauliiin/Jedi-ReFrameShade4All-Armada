@@ -297,7 +297,7 @@ function FrameGenSection() {
         appid && fg && h(DFL.PanelSectionRow, null,
             h(DFL.SliderField, { label: `Target FPS · ${fps}`, value: fps, min: FPS_MIN, max: FPS_MAX, step: 1, notchCount: FPS_NOTCHES.length, notchLabels: FPS_NOTCHES, notchTicksVisible: true, showValue: false, disabled: busy, onChange: changeFps })),
         h(NoticeRow, { notice }),
-        h(TextRow, { color: COLORS.muted, size: "0.8em" }, "Needs Lossless Scaling from Steam. A new target reaches a running game; a game that already runs at the target gets no generated frames. Steam's performance overlay doesn't count generated frames."));
+        h(TextRow, { color: COLORS.muted, size: "0.8em" }, "Needs Lossless Scaling from Steam. A new target reaches a running game; a game that already runs at the target gets no generated frames."));
 }
 
 // ----- plugin update -----

@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.1
+
+### Changed
+- The panel no longer says that Steam's performance overlay doesn't count generated frames.
+
 ## 3.0.0
 
 The plugin is now **Mako-Armada**: frame generation only, always with MAKO.
