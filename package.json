@@ -1,6 +1,6 @@
 {
   "name": "jedi-reframeshade4all-armada-decky",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "OptiScaler ARM64EC upscaling (SGSR 2, FSR 2/3, XeSS, HLX FSR 4) + Lossless Scaling frame generation + ReShade (with addons) for Decky on Armada (ARM64).",
   "type": "module",
   "repository": {

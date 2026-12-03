@@ -1258,7 +1258,10 @@ function SteamGameCombinedSection({ fsr4Variant, appid, setAppid, addon, advance
                 status.helixsr && window.SP_REACT.createElement(HelixSRGameStatus, { info: status.helixsr })))),
         appid && lsfg && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
             window.SP_REACT.createElement(DFL.ToggleField, arm64
-                ? { label: "Lossless Scaling FG", description: lsfg.lossless_dll ? "lsfg-vk frame generation (ARM64)." : "lsfg-vk frame generation. Needs Lossless Scaling installed from Steam.", checked: lsfg.enabled, disabled: busy, onChange: (v) => void handleLsfgToggle(v) }
+                ? { label: "Lossless Scaling FG", description: lsfg.dll_problem
+                    // lsfg-vk exits the game at start when the DLL lacks its shaders, so the plugin holds it off.
+                    ? window.SP_REACT.createElement("span", { style: { color: COLORS.warn } }, "Lossless Scaling lacks lsfg-vk's shaders, which would close the game. In Steam, set its beta branch to \"lsfg-vk\".")
+                    : lsfg.lossless_dll ? "lsfg-vk frame generation (ARM64)." : "lsfg-vk frame generation. Needs Lossless Scaling from Steam, \"lsfg-vk\" beta branch.", checked: lsfg.enabled, disabled: busy, onChange: (v) => void handleLsfgToggle(v) }
                 : { label: "MAKO", description: "MAKO FG frame generation.", checked: lsfg.enabled, disabled: busy, onChange: (v) => void handleLsfgToggle(v) }))),
         appid && lsfg?.enabled && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
             window.SP_REACT.createElement(DFL.SliderField, arm64

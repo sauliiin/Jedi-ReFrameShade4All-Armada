@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.1
+
+### Fixed
+- **Lossless Scaling FG** on ARM64 closed the game before it opened. lsfg-vk reads its shaders out of Lossless Scaling's DLL when the game starts and exits the game when one is missing, as with a DLL that no longer carries them (Armada's own LSFG plugin fails the same way). The plugin now checks the DLL first, `Lossless.dll` or the `lsfg-vk.dll` of Lossless Scaling's `lsfg-vk` beta branch, and uses the one that has all 96 shaders. Without one it won't turn frame generation on, keeps it off when the plugin loads so games start, and says to switch Lossless Scaling to the `lsfg-vk` beta branch in Steam.
+
 ## 2.2.0
 
 Games patched by 2.1.x on an AYN Odin 3 (Adreno 830) didn't start, and frame generation didn't show up. This release switches to the setups Armada's own store plugins use. **Press Patch again on games patched by 2.1.x.**

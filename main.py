@@ -4733,9 +4733,25 @@ class _LsfgMixin:
             return
         arm.install_layer(source)
 
+    def _lsfg_arm_dll_message(self, problem: str) -> str:
+        if not problem:
+            return (
+                "Lossless Scaling not found: install it from Steam (paid) and switch it to the \"lsfg-vk\" beta "
+                "branch. lsfg-vk reads its frame generation shaders from its DLL."
+            )
+        return (
+            f"This Lossless Scaling can't be used by lsfg-vk ({problem}), and lsfg-vk would close the game at "
+            "start. In Steam: Lossless Scaling → Properties → Game Versions & Betas → pick \"lsfg-vk\", let it "
+            "update, then turn frame generation on again."
+        )
+
     def _lsfg_arm_status(self, appid: str) -> dict:
         arm = self._lsfg_arm()
         status = arm.status(appid)
+        dll, problem = arm.find_shader_dll(self._steam_library_paths())
+        # Turned off at load (no usable DLL then, or its library not mounted yet): back on once one is there.
+        if dll and status["enabled"] and arm.current_dll() != dll:
+            arm.repair(dll)
         return {
             "status": "success",
             "supported": True,
@@ -4744,17 +4760,15 @@ class _LsfgMixin:
             "enabled": status["enabled"],
             "target_fps": status["multiplier"],
             "multiplier": status["multiplier"],
-            "lossless_dll": arm.lossless_dll(self._steam_library_paths()),
+            "lossless_dll": dll,
+            "dll_problem": "" if dll else self._lsfg_arm_dll_message(problem) if problem else "",
         }
 
     def _lsfg_arm_enable(self, appid: str, multiplier, non_steam: bool) -> dict:
         arm = self._lsfg_arm()
-        dll = arm.lossless_dll(self._steam_library_paths())
+        dll, problem = arm.find_shader_dll(self._steam_library_paths())
         if not dll:
-            raise RuntimeError(
-                "Lossless.dll not found: install Lossless Scaling from Steam (paid) first. "
-                "Its frame generation shaders come from that DLL."
-            )
+            raise RuntimeError(self._lsfg_arm_dll_message(problem))
         self._lsfg_arm_ensure_layer()
         entry = arm.enable(appid, multiplier, non_steam, dll)
         return {"status": "success", "target_fps": entry["multiplier"], "multiplier": entry["multiplier"],

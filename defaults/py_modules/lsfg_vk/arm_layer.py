@@ -44,7 +44,104 @@ PERFORMANCE_MODE = True
 # lsfg-vk presents in the game's own mode unless told; on Armada frame generation showed up only with FIFO (VSync)
 # or Mailbox (armada-os/armada#509, AYN Thor and Odin 3).
 PRESENT_MODE = "fifo"
-LOSSLESS_DLL_RELATIVE = Path("steamapps") / "common" / "Lossless Scaling" / LOSSLESS_DLL_FILENAME
+LOSSLESS_DIR_RELATIVE = Path("steamapps") / "common" / "Lossless Scaling"
+LOSSLESS_DLL_RELATIVE = LOSSLESS_DIR_RELATIVE / LOSSLESS_DLL_FILENAME
+
+# lsfg-vk 1.x reads its SPIR-V shaders out of the DLL's RT_RCDATA resources by number when the layer loads, and when
+# one is missing it exits the game's process right there (src/main.cpp: "An error occurred while trying to extract
+# the shaders, exiting"), so the game never opens. Lossless Scaling's "lsfg-vk" Steam beta branch carries the DLL
+# lsfg-vk is made for (lsfg-vk.dll); a Lossless.dll without these resources can't be used.
+SHADER_DLL_NAMES = (LOSSLESS_DLL_FILENAME, "lsfg-vk.dll")
+LOSSLESS_BRANCH = "lsfg-vk"
+_SHADERS = range(255, 280)        # mipmaps, generate, gamma, delta, alpha, beta (lsfg-vk 1.x src/extract/extract.cpp)
+_PERF_SHADERS = range(257, 280)   # their performance-mode versions
+_NATIVE_OFFSET, _PERF_OFFSET, _FP32_OFFSET = 49, 49 + 23, 49
+_BASE_RESOURCES = {i + _NATIVE_OFFSET for i in _SHADERS} | {i + _PERF_OFFSET for i in _PERF_SHADERS}
+REQUIRED_SHADER_RESOURCES = frozenset(_BASE_RESOURCES | {i + _FP32_OFFSET for i in _BASE_RESOURCES})
+SPIRV_MAGIC = b"\x03\x02\x23\x07"
+
+
+def _rcdata_resources(data: bytes) -> Dict[int, bytes]:
+    """RT_RCDATA resources of a PE32+ file by id, read the way lsfg-vk 1.x reads them (src/extract/dll.cpp)."""
+    def u16(offset: int) -> int:
+        if offset < 0 or offset + 2 > len(data):
+            raise ValueError("truncated file")
+        return int.from_bytes(data[offset:offset + 2], "little")
+
+    def u32(offset: int) -> int:
+        if offset < 0 or offset + 4 > len(data):
+            raise ValueError("truncated file")
+        return int.from_bytes(data[offset:offset + 4], "little")
+
+    if u16(0) != 0x5A4D:
+        raise ValueError("not a DLL")
+    pe = u32(0x3C)
+    if u32(pe) != 0x00004550:
+        raise ValueError("not a PE file")
+    sections, optional_size = u16(pe + 6), u16(pe + 20)
+    optional = pe + 24
+    if u16(optional) != 0x20B:
+        raise ValueError("not a 64-bit DLL")
+    rsrc_rva, rsrc_size = u32(optional + 128), u32(optional + 132)
+    rsrc = None
+    for index in range(sections):
+        header = optional + optional_size + 40 * index
+        vsize, vaddress, foffset = u32(header + 8), u32(header + 12), u32(header + 20)
+        if vaddress <= rsrc_rva <= vaddress + vsize:
+            rsrc = rsrc_rva - vaddress + foffset
+            break
+    if rsrc is None:
+        raise ValueError("no resource section")
+    if u16(rsrc + 14) < 3:
+        raise ValueError("unexpected resource directory")
+    table = None
+    for entry in range(u16(rsrc + 12) + u16(rsrc + 14)):
+        at = rsrc + 16 + 8 * entry
+        if u32(at) == 10:   # RT_RCDATA
+            if not u32(at + 4) & 0x80000000:
+                raise ValueError("unexpected RT_RCDATA entry")
+            table = rsrc + (u32(at + 4) & 0x7FFFFFFF)
+    if table is None:
+        raise ValueError("no RT_RCDATA resources")
+    if u16(table + 14) < 1:
+        raise ValueError("empty RT_RCDATA directory")
+    resources = {}
+    for entry in range(u16(table + 12) + u16(table + 14)):
+        at = table + 16 + 8 * entry
+        if not u32(at + 4) & 0x80000000:
+            raise ValueError("unexpected RT_RCDATA entry")
+        language = rsrc + (u32(at + 4) & 0x7FFFFFFF)
+        if u16(language + 14) < 1:
+            raise ValueError("empty language directory")
+        if u32(language + 20) & 0x80000000:
+            raise ValueError("unexpected language entry")
+        leaf = rsrc + (u32(language + 20) & 0x7FFFFFFF)
+        offset, size = u32(leaf), u32(leaf + 4)
+        if offset < rsrc_rva or offset > rsrc_rva + rsrc_size:
+            raise ValueError("resource outside the resource section")
+        start = offset - rsrc_rva + rsrc
+        if start + size > len(data):
+            raise ValueError("resource outside the file")
+        resources[u32(at)] = data[start:start + size]
+    return resources
+
+
+def shader_dll_problem(path: Path) -> str:
+    """Why lsfg-vk 1.x can't use this DLL (it would close the game at start), or "" when it can."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError as error:
+        return f"can't read it ({error.strerror or error})"
+    try:
+        resources = _rcdata_resources(data)
+    except ValueError as error:
+        return str(error)
+    missing = sorted(REQUIRED_SHADER_RESOURCES - resources.keys())
+    if missing:
+        return f"{len(missing)} of lsfg-vk's {len(REQUIRED_SHADER_RESOURCES)} shaders are missing"
+    if any(not resources[rid].startswith(SPIRV_MAGIC) for rid in REQUIRED_SHADER_RESOURCES):
+        return "its shaders aren't the SPIR-V lsfg-vk reads"
+    return ""
 
 
 class ArmLayerService(BaseService):
@@ -97,16 +194,54 @@ class ArmLayerService(BaseService):
                 continue
         return {"version": self.FORMAT_VERSION, "dll": str(raw.get("dll") or ""), "apps": apps}
 
-    # ----- Lossless.dll -----
+    # ----- Lossless.dll / lsfg-vk.dll -----
+
+    def _dll_problem(self, path: Path) -> str:
+        """shader_dll_problem, remembered while the file stays the same (the panel asks on every game picked)."""
+        try:
+            info = path.stat()
+        except OSError as error:
+            return f"can't read it ({error.strerror or error})"
+        key = (str(path), info.st_size, info.st_mtime_ns)
+        cache = getattr(self, "_dll_checks", None)
+        if cache is None:
+            cache = self._dll_checks = {}
+        if key not in cache:
+            cache[key] = shader_dll_problem(path)
+        return cache[key]
+
+    def _shader_dll_candidates(self, library_paths: Iterable[Path]) -> list[Path]:
+        found = []
+        for library in library_paths:
+            folder = Path(library) / LOSSLESS_DIR_RELATIVE
+            if not folder.is_dir():
+                continue
+            for name in SHADER_DLL_NAMES:
+                found.extend(path for path in [folder / name, *folder.glob(f"*/{name}")] if path.is_file())
+        remembered = self._read_state()["dll"]
+        if remembered and Path(remembered).is_file():
+            found.append(Path(remembered))
+        return list(dict.fromkeys(found))
+
+    def find_shader_dll(self, library_paths: Iterable[Path]) -> tuple[str, str]:
+        """(the DLL with lsfg-vk's shaders, "") or ("", why the Lossless Scaling DLLs found can't be used);
+        ("", "") when Lossless Scaling isn't installed."""
+        problems = []
+        for path in self._shader_dll_candidates(library_paths):
+            problem = self._dll_problem(path)
+            if not problem:
+                return str(path), ""
+            problems.append(f"{path.name}: {problem}")
+        return "", "; ".join(problems)
+
+    def current_dll(self) -> str:
+        """The DLL the written config uses ("" while frame generation is held off)."""
+        with self._lock:
+            return self._read_state()["dll"]
 
     def lossless_dll(self, library_paths: Iterable[Path]) -> str:
-        """Lossless.dll in a Steam library, else the one found last time while it's still there."""
-        for library in library_paths:
-            candidate = Path(library) / LOSSLESS_DLL_RELATIVE
-            if candidate.is_file():
-                return str(candidate)
-        remembered = self._read_state()["dll"]
-        return remembered if remembered and Path(remembered).is_file() else ""
+        """The DLL lsfg-vk can read its shaders from, else ""."""
+        return self.find_shader_dll(library_paths)[0]
 
     # ----- files -----
 
@@ -143,16 +278,21 @@ class ArmLayerService(BaseService):
         return [appid, str((value << 32) | 0x02000000)] if value & 0x80000000 else [appid]
 
     def _render_wrapper(self, state: Dict[str, Any]) -> str:
-        appids = sorted(state["apps"], key=int)
+        # Without a DLL holding lsfg-vk's shaders the layer would close every game at start: it stays off.
+        appids = sorted(state["apps"], key=int) if state["dll"] else []
         lines = [
             "#!/bin/sh",
             self.MARKER,
             "# Lossless Scaling frame generation (lsfg-vk, ARM64) for the games Jedi ReFrameShade4All turned it on for.",
+        ]
+        if state["apps"] and not state["dll"]:
+            lines.append("# Off: no Lossless Scaling DLL with lsfg-vk's shaders (Steam beta branch \"lsfg-vk\").")
+        lines.extend([
             "",
             "appid=",
             'for candidate in "${SteamAppId-}" "${SteamGameId-}" "${STEAM_COMPAT_APP_ID-}" "${UMU_STEAM_GAME_ID-}"; do',
             '  case "$candidate" in',
-        ]
+        ])
         for appid in appids:
             lines.append(f"    {'|'.join(self._game_ids(appid))}) appid={appid} ;;")
         lines.extend([
@@ -279,13 +419,13 @@ class ArmLayerService(BaseService):
             self._write_all(state)
 
     def repair(self, dll: str = "") -> None:
-        """At plugin load: rewrites the wrapper, the config (with Lossless.dll where it is now) and the layer manifest."""
+        """At plugin load: rewrites the wrapper, the config (with the shader DLL where it is now, or none, which
+        keeps frame generation off so games start) and the layer manifest."""
         with self._lock:
             state = self._read_state()
             if not state["apps"]:
                 return
-            if dll:
-                state["dll"] = dll
+            state["dll"] = dll
             self._write_all(state)
             if self.lib_path.is_file():
                 self._write_file(self.manifest_path, self._layer_manifest(), 0o644)
