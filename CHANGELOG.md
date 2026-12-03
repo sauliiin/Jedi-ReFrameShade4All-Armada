@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.0.0
+
+The plugin is now **Mako-Armada**: frame generation only, always with MAKO.
+
+### Changed
+- **Renamed to Mako-Armada.** This update has to be installed once with Decky's **Install Plugin from URL** (Settings → Developer): the name is in plugin.json, which Decky keeps read-only, so the panel's own update stops with "Can't write plugin.json". Restart Decky afterwards to clear the old entry. From 3.0.0 the panel's update works again.
+- One control set per game: the **MAKO** toggle and a **Target FPS** slider (60–120). MAKO 4.6.0's Fractional Adaptive mode fills the gap to the target with generated frames in steps like 1.1× or 2.2×, up to 4×. A game already at the target gets no generated frames. The target can be set before turning MAKO on, and a new one reaches a running game.
+- Games that had frame generation on keep it, all on MAKO, at a 60 FPS target. 2.x ran a fixed multiplier.
+
+### Removed
+- **OptiScaler, ReShade, HelixSR and the Proton-CachyOS toggles.** Before installing 3.0.0, use **Remove All** in 2.x on games that have OptiScaler or ReShade: 3.0.0 can't remove them. Their downloads are deleted from `bin/`.
+- **The lsfg-vk engine.** Its layer, library and config are deleted from the home folder when the plugin loads.
+- **x86_64 support.** On a Steam Deck or another x86_64 PC the panel says so and changes nothing. Use Jedi ReFrameShade4All there.
+
 ## 2.3.0
 
 ### Added

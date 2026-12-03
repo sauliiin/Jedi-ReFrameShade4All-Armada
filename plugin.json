@@ -1,11 +1,10 @@
 {
-  "name": "Jedi-ReFrameShade4All-Armada",
-  "author": "Jedi (OptiScaler by xXJSONDeruloXx, ReShade by itsOwen)",
+  "name": "Mako-Armada",
+  "author": "Jedi (MAKO Renderer by eugeniosegala)",
   "flags": [],
   "api_version": 1,
   "publish": {
-    "tags": ["OptiScaler", "ARM64", "Armada", "upscaling", "SGSR", "reshade", "shaders"],
-    "description": "Jedi ReFrameShade4All for Armada (ARM64): OptiScaler ARM64EC upscaling (SGSR 2, FSR 2/3, XeSS) + ReShade (with addons) in a single plugin, with automatic DLL-slot coexistence so both run together.",
-    "image": "https://raw.githubusercontent.com/sauliiin/Jedi-ReFrameShade4All-Armada/refs/heads/master/assets/optiscaler_final.png"
+    "tags": ["MAKO", "frame generation", "Lossless Scaling", "ARM64", "Armada"],
+    "description": "Frame generation for Armada (ARM64): MAKO Renderer 4.6.0 built for ARM64 runs Lossless Scaling's frame generation, with a target FPS per game from 60 to 120."
   }
 }
