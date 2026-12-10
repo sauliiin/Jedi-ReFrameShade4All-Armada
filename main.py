@@ -21,8 +21,10 @@ from pathlib import Path
 
 # Decky leaves the plugin folder itself root-owned, so Plugin Update can't create a top-level py_modules/.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "defaults" / "py_modules"))
+import anticheat  # noqa: E402
 import npu_pkg  # noqa: E402
 import releases  # noqa: E402
+from cunny import UNSUPPORTED_SCREEN, Cunny, resolution_for  # noqa: E402
 from mako_layer import MakoLayer, TARGET_FPS_MIN, WRAPPER_TOKEN  # noqa: E402
 
 PLUGIN_NAME = "Mako-Armada"
@@ -70,19 +72,24 @@ NOT_ARM64_MESSAGE = "Mako-Armada runs on Armada and other ARM64 systems only."
 LOSSLESS_MISSING_MESSAGE = (
     "Lossless Scaling not found: install it from Steam (paid). MAKO reads its frame generation model from it."
 )
+ANTICHEAT_MESSAGE = "Off for this game: it has {}, which can take MAKO's or CuNNy's layer for a cheat and ban the account."
 
 # Plugin self-update from this repo's GitHub releases (pre-releases, like the MAKO binaries one, are skipped). How
 # releases are read, the API's limit included: defaults/py_modules/releases.py.
 PLUGIN_REPO = "sauliiin/Jedi-ReFrameShade4All-Armada"
 PLUGIN_ZIP_RE = re.compile(r"^(?:Mako-Armada|Jedi-ReFrameShade4All(?:-Armada)?)-(\d+(?:\.\d+)+)\.zip$")
-# The upscalers' components, for a later release: the update check shows their newest releases. Vela's release carries
-# its plugin (CuNNy's and FSR 4's layers and DLLs come from it) and its password-free NPU package together.
+# The upscalers' components. Vela's release carries its plugin zip, which CuNNy's layer comes from (FSR 4's DLLs, for a
+# later release, too), and its password-free NPU package; XeSS, for a later release, comes from Intel's SDK.
 VELA_REPO = "zrprod9-cmyk/vela"
 VELA_ZIP_RE = re.compile(r"^vela-(\d+(?:\.\d+)+)\.zip$")
 VELA_NPU_RE = re.compile(r"^vela-npu-user-(\d+)\.tar\.zst$")
 XESS_REPO = "intel/xess"
 XESS_ZIP_RE = re.compile(r"^XeSS_SDK_(\d+(?:\.\d+)+)\.zip$")
 RELEASES_CACHE_SECONDS = 600
+# An update check reads up to three small pages per repository. Each gets CHECK_TIMEOUT, and a whole check answers
+# within CHECK_DEADLINE whatever the network does; a lookup still running then fills the cache for the next check.
+CHECK_TIMEOUT = 15
+CHECK_DEADLINE = 40
 REQUEST_TIMEOUT = 45
 DOWNLOAD_TIMEOUT = 900
 USER_AGENT = "Mako-Armada"
@@ -135,25 +142,55 @@ def _curl(args: list[str], timeout: int) -> subprocess.CompletedProcess:
                           capture_output=True, text=True, timeout=timeout, env=env)
 
 
+_urllib_failed = threading.Event()   # set once urllib couldn't connect: later requests go to curl straight away
+
+
 def _fetch(url: str, accept: str = "") -> tuple[str, str]:
     """GET with urllib, or with the system's curl when urllib can't connect. Returns the URL that redirects ended
     at, and the body."""
     headers = {"User-Agent": USER_AGENT, **({"Accept": accept} if accept else {})}
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=REQUEST_TIMEOUT) as response:
-            return response.geturl(), response.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError:
-        raise   # GitHub answered: curl would get the same answer.
-    except Exception as error:
-        decky.logger.warning(f"[Mako-Armada] urllib request failed for {url}: {error}")
+    if not _urllib_failed.is_set():
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=CHECK_TIMEOUT) as response:
+                return response.geturl(), response.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError:
+            raise   # GitHub answered: curl would get the same answer.
+        except Exception as error:
+            if shutil.which("curl"):
+                _urllib_failed.set()
+            decky.logger.warning(f"[Mako-Armada] urllib request failed for {url}, trying curl: {error}")
     with tempfile.TemporaryDirectory(prefix="mako-armada-fetch-") as tmp:
         body = Path(tmp) / "body"
         accept_args = ["-H", f"Accept: {accept}"] if accept else []
-        result = _curl([*accept_args, "-A", USER_AGENT, "-o", str(body), "-w", "%{url_effective}", url],
-                       REQUEST_TIMEOUT + 15)
+        try:
+            result = _curl([*accept_args, "-A", USER_AGENT, "--max-time", str(CHECK_TIMEOUT), "-o", str(body),
+                            "-w", "%{url_effective}", url], CHECK_TIMEOUT + 5)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"no answer from {url.split('/')[2]} in {CHECK_TIMEOUT + 5} s") from None
         if result.returncode != 0:
             raise RuntimeError(result.stderr.strip() or f"curl exited with {result.returncode}")
         return result.stdout.strip(), body.read_text(encoding="utf-8", errors="replace")
+
+
+def _panel_sizes() -> list[tuple[int, int]]:
+    """The preferred modes of the connected built-in screens (DSI, eDP), from the kernel's DRM connectors."""
+    sizes = []
+    for status in sorted(Path("/sys/class/drm").glob("card*-*/status")):
+        if not any(kind in status.parent.name for kind in ("-DSI-", "-eDP-", "-LVDS-")):
+            continue
+        try:
+            if status.read_text().strip() != "connected":
+                continue
+            match = re.fullmatch(r"(\d+)x(\d+)\w*", (status.parent / "modes").read_text().split()[0])
+        except (OSError, IndexError):
+            continue
+        if match:
+            sizes.append((int(match.group(1)), int(match.group(2))))
+    return sizes
+
+
+class CheckTimeout(Exception):
+    """An update check that took longer than CHECK_DEADLINE."""
 
 
 def _download_file(url: str, destination: Path) -> None:
@@ -222,8 +259,16 @@ class Plugin:
 
     def _layer(self) -> MakoLayer:
         if getattr(self, "_mako", None) is None:
-            self._mako = MakoLayer(self._home(), decky.logger)
+            mako = MakoLayer(self._home(), decky.logger)
+            # One wrapper runs both: a game has MAKO or CuNNy.
+            self._cunny_layer = Cunny(self._home(), decky.logger, mako._lock)
+            mako.other_games = self._cunny_layer.wrapper_games
+            self._mako = mako
         return self._mako
+
+    def _cunny(self) -> Cunny:
+        self._layer()
+        return self._cunny_layer
 
     # ----- Steam -----
 
@@ -272,8 +317,9 @@ class Plugin:
                     games.append({"appid": fields["appid"], "name": fields["name"], "non_steam": False})
         return games
 
-    def _shortcuts(self) -> list[dict]:
-        """Non-Steam shortcuts (userdata/<id>/config/shortcuts.vdf): frame generation follows their AppID."""
+    def _shortcuts(self, with_folders: bool = False) -> list[dict]:
+        """Non-Steam shortcuts (userdata/<id>/config/shortcuts.vdf): frame generation follows their AppID. With
+        with_folders, each also has "folders": where its exe and its start folder are."""
         shortcuts = []
         files = {path.resolve(): path for root in self._steam_roots() if (root / "userdata").is_dir()
                  for path in (root / "userdata").glob("*/config/shortcuts.vdf") if path.is_file()}
@@ -296,8 +342,34 @@ class Plugin:
                 if not isinstance(appid, int) or not appid:
                     # Older Steam builds don't store it; it is derived the way Steam does.
                     appid = zlib.crc32((exe + name).encode("utf-8")) | 0x80000000
-                shortcuts.append({"appid": str(appid & 0xFFFFFFFF), "name": name, "non_steam": True})
+                shortcut = {"appid": str(appid & 0xFFFFFFFF), "name": name, "non_steam": True}
+                if with_folders:
+                    exe_path = Path(exe.strip('"'))
+                    start = str(fields.get("startdir") or "").strip().strip('"')
+                    shortcut["folders"] = [path for path in (exe_path.parent if exe else None, Path(start) if start else None)
+                                           if path]
+                shortcuts.append(shortcut)
         return shortcuts
+
+    def _game_folders(self, appid: str) -> list[Path]:
+        """A Steam game's install folder, or a shortcut's exe and start folders."""
+        folders = []
+        for library in self._steam_library_paths():
+            try:
+                text = (library / "steamapps" / f"appmanifest_{appid}.acf").read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            match = re.search(r'"installdir"\s+"([^"]+)"', text)
+            if match:
+                folders.append(library / "steamapps" / "common" / match.group(1))
+        if not folders:
+            for shortcut in self._shortcuts(with_folders=True):
+                if shortcut["appid"] == appid:
+                    folders.extend(shortcut["folders"])
+        return folders
+
+    def _anticheat(self, appid: str) -> str:
+        return anticheat.detect(appid, self._game_folders(appid))
 
     # ----- MAKO binaries (package.json's remote_binary, in bin/) -----
 
@@ -369,16 +441,99 @@ class Plugin:
         # Held off at load (Lossless Scaling not installed then, or its library not mounted yet): back on once it is.
         if status["enabled"] and layer.current_dll() != dll:
             layer.repair(dll)
-        return {"status": "success", **status, "lossless_dll": dll, "problem": "" if dll else LOSSLESS_MISSING_MESSAGE}
+        cunny = self._cunny().status(appid)
+        blocked = self._anticheat(appid)
+        return {
+            "status": "success", **status, "lossless_dll": dll, "problem": "" if dll else LOSSLESS_MISSING_MESSAGE,
+            "anticheat": ANTICHEAT_MESSAGE.format(blocked) if blocked else "",
+            "cunny": cunny["enabled"], "cunny_resolution": cunny["resolution"], "cunny_ready": self._cunny_ready(),
+        }
 
     def _fg_enable(self, appid: str, target_fps, non_steam: bool) -> dict:
+        blocked = self._anticheat(appid)
+        if blocked:
+            raise RuntimeError(ANTICHEAT_MESSAGE.format(blocked))
         layer = self._layer()
         dll = layer.find_dll(self._steam_library_paths())
         if not dll:
             raise RuntimeError(LOSSLESS_MISSING_MESSAGE)
         self._ensure_mako()
+        previous = self._cunny().disable(appid)   # MAKO needs gamescope's WSI off, CuNNy on: one per game
         entry = layer.enable(appid, target_fps, non_steam, dll)
-        return {"status": "success", "target_fps": entry["target_fps"], "wrapper": WRAPPER_TOKEN}
+        return {"status": "success", "target_fps": entry["target_fps"], "wrapper": WRAPPER_TOKEN,
+                "cunny_off": previous is not None, "resolution": (previous or "Default") if previous is not None else None}
+
+    # ----- CuNNy -----
+
+    def _cunny_ready(self) -> bool:
+        return bool(self._cunny().layer_version() and npu_pkg.installed_package(self._home()))
+
+    def _cunny_setup(self, update: bool = False) -> list[str]:
+        """Installs what CuNNy needs and isn't there (Vela's NPU package and the CuNNy layer from Vela's zip), or with
+        update newer releases of both. Returns what it installed."""
+        done = []
+        with self._install_lock:
+            home, cunny = self._home(), self._cunny()
+            installed = npu_pkg.installed_package(home)
+            layer_version = cunny.layer_version()
+            want_npu = installed is None or (update and installed["mode"] == "user")
+            want_layer = not layer_version or update
+            assets = self._release_assets(VELA_REPO, use_cache=not update) if want_npu or want_layer else []
+            if want_npu:
+                npu = releases.newest(assets, VELA_NPU_RE)
+                if not npu:
+                    raise RuntimeError("Vela's latest release has no password-free NPU package.")
+                if installed is None or int(npu["version"]) > installed["package"]:
+                    problem = npu_pkg.rootless_problem()
+                    if problem:
+                        raise RuntimeError(problem)
+                    npu_pkg.install_user_package(home, npu, _download_file, decky.logger)
+                    done.append(f"NPU package {npu['version']}")
+            if installed and installed["mode"] == "user" and not done and not npu_pkg.service_active():
+                npu_pkg.start_service()
+            if want_layer:
+                vela = releases.newest(assets, VELA_ZIP_RE)
+                if not vela:
+                    raise RuntimeError("Vela's latest release has no zip to take the CuNNy layer from.")
+                if not layer_version or releases.is_newer(layer_version, vela["version"]):
+                    if not vela["sha256"]:
+                        raise RuntimeError("GitHub gave no SHA256 for Vela's zip.")
+                    with tempfile.TemporaryDirectory(prefix="mako-armada-vela-") as tmp:
+                        archive = Path(tmp) / "vela.zip"
+                        decky.logger.info(f"[Mako-Armada] downloading Vela {vela['version']} for the CuNNy layer")
+                        _download_file(vela["url"], archive)
+                        if _file_sha256(archive) != vela["sha256"]:
+                            raise RuntimeError("The downloaded Vela zip doesn't match GitHub's SHA256.")
+                        cunny.install_layer(archive, vela["version"])
+                    done.append(f"CuNNy layer from Vela {vela['version']}")
+            if done:
+                self._layer().refresh_wrapper()
+        return done
+
+    def _cunny_enable(self, appid: str, non_steam: bool, screen, previous_resolution: str) -> dict:
+        blocked = self._anticheat(appid)
+        if blocked:
+            raise RuntimeError(ANTICHEAT_MESSAGE.format(blocked))
+        sizes = ([screen] if screen else []) + _panel_sizes()
+        resolution = resolution_for(sizes)
+        if not resolution:
+            shown = f" This one is {screen[0]}×{screen[1]}." if screen and len(screen) == 2 else ""
+            raise RuntimeError(UNSUPPORTED_SCREEN + shown)
+        installed = self._cunny_setup()
+        layer, cunny = self._layer(), self._cunny()
+        mako_off = layer.status(appid)["enabled"]
+        cunny.enable(appid, resolution, previous_resolution, non_steam)
+        if mako_off:
+            layer.disable(appid)   # rewrites the wrapper, CuNNy's lines included
+        else:
+            layer.refresh_wrapper()
+        return {"status": "success", "resolution": resolution, "wrapper": WRAPPER_TOKEN, "mako_off": mako_off,
+                "installed": installed}
+
+    def _cunny_disable(self, appid: str) -> dict:
+        previous = self._cunny().disable(appid)
+        self._layer().refresh_wrapper()
+        return {"status": "success", "resolution": (previous or "Default") if previous is not None else None}
 
     async def _run(self, what: str, work, *args) -> dict:
         if not HOST_ARM64:
@@ -400,6 +555,20 @@ class Plugin:
             self._layer().disable(appid)
             return {"status": "success"}
         return await self._run("disable", work, str(appid))
+
+    async def set_cunny(self, appid, enabled: bool, non_steam: bool = False, screen=None,
+                        previous_resolution: str = "") -> dict:
+        """CuNNy on or off for a game. On, `screen` is the panel's screen size and `previous_resolution` Steam's
+        resolution for the game, which turning it off gives back; the answer's `resolution` is what to set in Steam."""
+        if enabled:
+            return await self._run("CuNNy on", self._cunny_enable, str(appid), bool(non_steam), screen,
+                                   str(previous_resolution or ""))
+        return await self._run("CuNNy off", self._cunny_disable, str(appid))
+
+    async def update_upscalers(self) -> dict:
+        def work():
+            return {"status": "success", "installed": self._cunny_setup(update=True)}
+        return await self._run("upscaler update", work)
 
     async def set_fg_target_fps(self, appid, target_fps) -> dict:
         def work(appid, target_fps):
@@ -441,39 +610,32 @@ class Plugin:
         cached = Plugin._release_cache.get(repo)
         if use_cache and cached and time.time() - cached[0] < RELEASES_CACHE_SECONDS:
             return cached[1]
+        started = time.monotonic()
         assets = releases.latest_assets(repo, _fetch, every_release, decky.logger.warning)
         Plugin._release_cache[repo] = (time.time(), assets)
+        decky.logger.info(f"[Mako-Armada] read {repo}'s latest release in {time.monotonic() - started:.1f} s")
         return assets
+
+    @staticmethod
+    async def _within_deadline(work, *args):
+        """work(*args) in a thread, given up on after CHECK_DEADLINE (the thread carries on and fills the cache)."""
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(work, *args), CHECK_DEADLINE)
+        except asyncio.TimeoutError:
+            raise CheckTimeout() from None
+
+    @staticmethod
+    def _check_failed(repo: str, error: Exception) -> str:
+        """What the panel says for a repository that couldn't be read."""
+        if isinstance(error, CheckTimeout):
+            decky.logger.warning(f"[Mako-Armada] update check for {repo} took over {CHECK_DEADLINE} s")
+            return f"GitHub didn't answer within {CHECK_DEADLINE} s. Try again in a moment."
+        decky.logger.warning(f"[Mako-Armada] update check failed for {repo}: {error}")
+        return f"Could not reach GitHub: {error}"
 
     def _latest_release(self, use_cache: bool = True) -> dict | None:
         """Newest published release (no drafts, no pre-releases) that carries the plugin zip."""
         return releases.newest(self._release_assets(PLUGIN_REPO, use_cache, every_release=True), PLUGIN_ZIP_RE)
-
-    def _component_updates(self, use_cache: bool = True) -> list[dict]:
-        """The newest Vela release with its NPU package, and the newest XeSS SDK. One that can't be read says why;
-        the others still show."""
-        def newest(repo: str, *patterns) -> tuple[list, str]:
-            try:
-                assets = self._release_assets(repo, use_cache)
-            except Exception as error:
-                decky.logger.warning(f"[Mako-Armada] update check failed for {repo}: {error}")
-                return [None] * len(patterns), f"Could not reach GitHub: {error}"
-            return [releases.newest(assets, pattern) for pattern in patterns], ""
-
-        (vela, npu), vela_error = newest(VELA_REPO, VELA_ZIP_RE, VELA_NPU_RE)
-        (xess,), xess_error = newest(XESS_REPO, XESS_ZIP_RE)
-        installed_npu = npu_pkg.installed_package(self._home())
-        return [
-            {
-                "id": "vela",
-                "name": "Vela",
-                "latest_version": vela["version"] if vela else None,
-                "npu_latest": int(npu["version"]) if npu else None,
-                "npu_installed": installed_npu["package"] if installed_npu else None,
-                "message": vela_error,
-            },
-            {"id": "xess", "name": "XeSS SDK", "latest_version": xess["version"] if xess else None, "message": xess_error},
-        ]
 
     def _plugin_name(self) -> str:
         return getattr(decky, "DECKY_PLUGIN_NAME", "") or PLUGIN_NAME
@@ -481,10 +643,9 @@ class Plugin:
     async def get_plugin_update_status(self, force: bool = False) -> dict:
         installed = self._installed_version()
         try:
-            latest = await asyncio.to_thread(self._latest_release, not force)
+            latest = await self._within_deadline(self._latest_release, not force)
         except Exception as error:
-            decky.logger.warning(f"[Mako-Armada] update check failed: {error}")
-            return {"status": "error", "installed_version": installed, "message": f"Could not reach GitHub: {error}"}
+            return {"status": "error", "installed_version": installed, "message": self._check_failed(PLUGIN_REPO, error)}
         if not latest:
             return {"status": "success", "installed_version": installed, "latest_version": None, "update_available": False}
         return {
@@ -499,11 +660,47 @@ class Plugin:
         }
 
     async def get_component_updates(self, force: bool = False) -> dict:
+        """The newest Vela release with its NPU package, and the newest XeSS SDK, both read at once. One that can't be
+        read says why; the other still shows."""
+        async def newest(repo: str, *patterns) -> tuple[list, str]:
+            try:
+                assets = await self._within_deadline(self._release_assets, repo, not force)
+            except Exception as error:
+                return [None] * len(patterns), self._check_failed(repo, error)
+            return [releases.newest(assets, pattern) for pattern in patterns], ""
+
+        def installed() -> tuple:
+            return npu_pkg.installed_package(self._home()), self._cunny().layer_version()
+
         try:
-            return {"status": "success", "components": await asyncio.to_thread(self._component_updates, not force)}
+            ((vela, npu), vela_error), ((xess,), xess_error), (installed_npu, layer) = await asyncio.gather(
+                newest(VELA_REPO, VELA_ZIP_RE, VELA_NPU_RE),
+                newest(XESS_REPO, XESS_ZIP_RE),
+                asyncio.to_thread(installed),
+            )
         except Exception as error:
             decky.logger.error(f"[Mako-Armada] component update check failed: {error}")
             return {"status": "error", "message": str(error)}
+        npu_latest = int(npu["version"]) if npu else None
+        # Offered once CuNNy is installed: a newer layer, or a newer password-free package (Vela updates its system one).
+        update = bool(layer) and (
+            bool(vela and releases.is_newer(layer, vela["version"]))
+            or bool(installed_npu and installed_npu["mode"] == "user" and npu_latest
+                    and npu_latest > installed_npu["package"]))
+        return {"status": "success", "components": [
+            {
+                "id": "vela",
+                "name": "Vela",
+                "latest_version": vela["version"] if vela else None,
+                "npu_latest": npu_latest,
+                "npu_installed": installed_npu["package"] if installed_npu else None,
+                "npu_mode": installed_npu["mode"] if installed_npu else None,
+                "layer_installed": layer or None,
+                "update_available": update,
+                "message": vela_error,
+            },
+            {"id": "xess", "name": "XeSS SDK", "latest_version": xess["version"] if xess else None, "message": xess_error},
+        ]}
 
     @staticmethod
     def _existing_parent(path: Path) -> Path:
@@ -610,6 +807,13 @@ class Plugin:
         layer = self._layer()
         layer.remove_legacy()
         layer.repair(layer.find_dll(self._steam_library_paths()))
+        # Up to 3.1.x MAKO ran on games with an anti-cheat too.
+        for appid in layer.enabled_apps():
+            blocked = self._anticheat(appid)
+            if blocked:
+                layer.disable(appid)
+                decky.logger.warning(f"[Mako-Armada] MAKO turned off for {appid}: it has {blocked}")
+        layer.refresh_wrapper()
 
     async def _main(self):
         if HOST_ARM64:
@@ -628,5 +832,19 @@ class Plugin:
             return
         try:
             self._layer().uninstall()
+            self._cunny().uninstall()
+            # The NPU package is shared with Vela's plugin: it stays while that one is installed.
+            installed = npu_pkg.installed_package(self._home())
+            if installed and installed["mode"] == "user" and not self._vela_plugin_installed():
+                npu_pkg.remove_user_package(self._home(), decky.logger)
         except Exception as error:
             decky.logger.error(f"[Mako-Armada] uninstall cleanup failed: {error}")
+
+    def _vela_plugin_installed(self) -> bool:
+        for manifest in self._plugin_dir().parent.glob("*/plugin.json"):
+            try:
+                if json.loads(manifest.read_text(encoding="utf-8")).get("name") == "Vela":
+                    return True
+            except (OSError, ValueError, AttributeError):
+                continue
+        return False

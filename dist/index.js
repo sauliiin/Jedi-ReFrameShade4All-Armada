@@ -42,6 +42,27 @@ const setFgTargetFps = callable("set_fg_target_fps");
 const getPluginUpdateStatus = callable("get_plugin_update_status");
 const installPluginUpdate = callable("install_plugin_update");
 const getComponentUpdates = callable("get_component_updates");
+const setCunny = callable("set_cunny");
+const updateUpscalers = callable("update_upscalers");
+
+// The backend answers an update check within 40 s and the host question at once: a call that takes longer than this
+// means the backend isn't running, and the panel says so instead of waiting for good.
+const HOST_WAIT_MS = 30000;
+const CHECK_WAIT_MS = 60000;
+const NO_BACKEND = "Mako-Armada's backend isn't answering. Restart Decky; if that doesn't help, reinstall the plugin from Decky's settings.";
+
+// The call's answer, or {status: "error", message} when it fails or doesn't answer within `ms`. Never rejects.
+function answerWithin(promise, ms, where) {
+    let timer;
+    const late = new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ status: "error", message: NO_BACKEND }), ms);
+    });
+    const answer = promise.catch((e) => {
+        void logError(`${where}: ${String(e)}`);
+        return { status: "error", message: String(e) };
+    });
+    return Promise.race([answer, late]).finally(() => clearTimeout(timer));
+}
 
 // MAKO's target FPS. The slider only saves the value it settles on (each save rewrites MAKO's config).
 const FPS_MIN = 60;
@@ -133,6 +154,38 @@ function withWrapper(opts, enabled) {
     return next === "%command%" ? "" : next;
 }
 
+// ----- Steam's per-game resolution (Gamescope renders the game at it) -----
+
+// "" when Steam doesn't say: turning CuNNy off then goes back to Steam's default.
+async function getResolution(appId) {
+    try {
+        const r = await SteamClient.Apps.GetResolutionOverrideForApp(appId);
+        return r === undefined || r === null ? "" : String(r);
+    }
+    catch (e) {
+        return "";
+    }
+}
+async function setResolution(appId, resolution) {
+    try {
+        await SteamClient.Apps.SetAppResolutionOverride(appId, resolution || "Default");
+    }
+    catch (e) {
+        await logError(`setResolution(${appId}, ${resolution}): ${String(e)}`);
+    }
+}
+// The screen in pixels, landscape; the backend also reads the built-in screen's own size.
+function screenSize() {
+    try {
+        const scale = window.devicePixelRatio || 1;
+        const a = Math.round(window.screen.width * scale), b = Math.round(window.screen.height * scale);
+        return a && b ? [Math.max(a, b), Math.min(a, b)] : null;
+    }
+    catch (e) {
+        return null;
+    }
+}
+
 // ----- look -----
 
 const COLORS = { ok: "#22d3ee", warn: "#fde047", error: "#ff5c93", title: "#c084fc", muted: "#9aa7bd" };
@@ -180,6 +233,15 @@ function TextRow({ children, color, size = "0.85em" }) {
 
 // ----- frame generation -----
 
+// Each game runs one: MAKO needs gamescope's WSI off, CuNNy needs it on.
+const UPSCALERS = [{ data: "off", label: "Off" }, { data: "cunny", label: "CuNNy HQ · NPU" }];
+function upscalerNote(fg) {
+    if (fg.anticheat)
+        return h("span", { style: { color: COLORS.warn } }, fg.anticheat);
+    if (fg.cunny)
+        return `Renders at ${fg.cunny_resolution || "half the screen"}, upscaled 2× on the NPU. Instead of MAKO.`;
+    return `CuNNy HQ: the game renders at half the screen, upscaled 2× on the NPU. Instead of MAKO.${fg.cunny_ready ? "" : " The first time downloads Vela's NPU package and layer (about 110 MB)."}`;
+}
 function FrameGenSection() {
     const [games, setGames] = SP_REACT.useState([]);
     const [appid, setAppid] = SP_REACT.useState("");
@@ -216,14 +278,15 @@ function FrameGenSection() {
                 say.fail(r.message || "Could not read this game's frame generation.");
                 return;
             }
-            const on = r.enabled && hasWrapper(current);
+            const wrapped = hasWrapper(current);
+            const on = r.enabled && wrapped;
             // 2.1.x put ~/.jedi-lsfg after Armada's wrapper; it goes in front, where frame generation comes up.
             if (on) {
                 const fixed = withWrapper(current, true);
                 if (fixed !== current.trim())
                     SteamClient.Apps.SetAppLaunchOptions(parseInt(id, 10), fixed);
             }
-            setFg({ ...r, enabled: on });
+            setFg({ ...r, enabled: on, cunny: r.cunny && wrapped });
             setFps(r.target_fps || FPS_MIN);
         }
         catch (e) {
@@ -262,13 +325,60 @@ function FrameGenSection() {
                 return;
             }
             SteamClient.Apps.SetAppLaunchOptions(id, withWrapper(current, true));
-            setFg({ ...fg, installed: true, enabled: true, problem: "" });
+            if (r.cunny_off)
+                await setResolution(id, r.resolution);
+            setFg({ ...fg, installed: true, enabled: true, problem: "", cunny: false, cunny_resolution: "" });
             setFps(r.target_fps);
-            say.ok(`Frame generation on, ${r.target_fps} FPS target. Start the game.`);
+            say.ok(`Frame generation on, ${r.target_fps} FPS target.${r.cunny_off ? " CuNNy is off for this game: the two can't run together." : ""} Start the game.`);
         }
         catch (e) {
             say.fail(String(e));
             await logError(`FrameGenSection -> toggle: ${String(e)}`);
+        }
+        finally {
+            setBusy(false);
+        }
+    };
+    // On: Vela's NPU package and the CuNNy layer the first time, then Steam's resolution for the game at half the
+    // screen. Off: the resolution the game had before. A running game reads the switch at once.
+    const setUpscaler = async (choice) => {
+        const on = choice === "cunny";
+        if (!fg || on === !!fg.cunny)
+            return;
+        const id = parseInt(appid, 10);
+        try {
+            setBusy(true);
+            const current = await getLaunchOptions(id);
+            if (!on) {
+                const r = await setCunny(appid, false);
+                if (r.status !== "success") {
+                    say.fail(r.message || "Could not turn CuNNy off.");
+                    return;
+                }
+                if (!fg.enabled)
+                    SteamClient.Apps.SetAppLaunchOptions(id, withWrapper(current, false));
+                if (r.resolution)
+                    await setResolution(id, r.resolution);
+                setFg({ ...fg, cunny: false, cunny_resolution: "" });
+                say.ok("CuNNy off.");
+                return;
+            }
+            say.progress(fg.cunny_ready ? "Turning CuNNy on…" : "Downloading Vela's NPU package and the CuNNy layer (about 110 MB)…");
+            const previous = await getResolution(id);
+            const nonSteam = !!games.find((g) => g.appid === appid)?.non_steam;
+            const r = await setCunny(appid, true, nonSteam, screenSize(), previous);
+            if (r.status !== "success") {
+                say.fail(r.message || "Could not turn CuNNy on.");
+                return;
+            }
+            SteamClient.Apps.SetAppLaunchOptions(id, withWrapper(current, true));
+            await setResolution(id, r.resolution);
+            setFg({ ...fg, enabled: false, cunny: true, cunny_resolution: r.resolution, cunny_ready: true });
+            say.ok(`CuNNy on: the game renders at ${r.resolution}, upscaled 2× on the NPU.${r.mako_off ? " MAKO is off for this game: the two can't run together." : ""} Start the game.`);
+        }
+        catch (e) {
+            say.fail(String(e));
+            await logError(`FrameGenSection -> upscaler: ${String(e)}`);
         }
         finally {
             setBusy(false);
@@ -288,15 +398,17 @@ function FrameGenSection() {
         }, SAVE_DEBOUNCE_MS);
     };
     const gameLabel = (game) => (game.non_steam ? `${game.name} · non-Steam` : game.name);
-    return h(DFL.PanelSection, { title: "Frame generation" },
+    return h(DFL.PanelSection, { title: "Game" },
         h(DFL.PanelSectionRow, null,
             h(DFL.DropdownItem, { rgOptions: games.map((g) => ({ data: g.appid, label: gameLabel(g) })), selectedOption: appid, onMenuOpened: () => void refreshGames(), onChange: (o) => pick(o.data), strDefaultLabel: "Select a game..." })),
         appid && fg && h(DFL.PanelSectionRow, null,
-            h(DFL.ToggleField, { label: "MAKO", description: fg.problem
-                    ? h("span", { style: { color: COLORS.warn } }, fg.problem)
-                    : "Lossless Scaling frame generation via MAKO 4.6.0, up to 4× to reach the target FPS.", checked: fg.enabled, disabled: busy, onChange: (v) => void toggle(v) })),
+            h(DFL.ToggleField, { label: "MAKO", description: fg.anticheat || fg.problem
+                    ? h("span", { style: { color: COLORS.warn } }, fg.anticheat || fg.problem)
+                    : "Lossless Scaling frame generation via MAKO 4.6.0, up to 4× to reach the target FPS.", checked: fg.enabled, disabled: busy || (!!fg.anticheat && !fg.enabled), onChange: (v) => void toggle(v) })),
         appid && fg && h(DFL.PanelSectionRow, null,
             h(DFL.SliderField, { label: `Target FPS · ${fps}`, value: fps, min: FPS_MIN, max: FPS_MAX, step: 1, notchCount: FPS_NOTCHES.length, notchLabels: FPS_NOTCHES, notchTicksVisible: true, showValue: false, disabled: busy, onChange: changeFps })),
+        appid && fg && h(DFL.PanelSectionRow, null,
+            h(DFL.DropdownItem, { label: "Upscaler", description: upscalerNote(fg), rgOptions: UPSCALERS, selectedOption: fg.cunny ? "cunny" : "off", disabled: busy || (!!fg.anticheat && !fg.cunny), onChange: (o) => void setUpscaler(o.data) })),
         h(NoticeRow, { notice }));
 }
 
@@ -309,18 +421,20 @@ const releaseNotePoints = (notes) => String(notes || "")
     .split(/\r?\n/)
     .filter((line) => /^\s*[-*]\s+/.test(line))
     .map((line) => line.replace(/^\s*[-*]\s+/, "").replace(/\*\*|`/g, ""));
-// The upscalers' components, for a later release: their newest releases, and the NPU package Vela installed, if any.
-function componentLine(c) {
+// The upscalers' components: what is installed, and the newest releases.
+function componentLines(c) {
     if (c.message)
-        return `${c.name}: ${c.message}`;
-    if (!c.latest_version)
-        return `${c.name}: no release found`;
+        return [`${c.name}: ${c.message}`];
     if (c.id !== "vela")
-        return `${c.name} ${c.latest_version}`;
-    const npu = c.npu_latest ? ` · NPU package ${c.npu_latest}` : "";
-    const installed = c.npu_installed == null ? ""
-        : c.npu_latest && c.npu_installed < c.npu_latest ? ` (${c.npu_installed} installed)` : " (installed)";
-    return `Vela ${c.latest_version}${npu}${installed}`;
+        return [c.latest_version ? `${c.name} ${c.latest_version}, for a later release` : `${c.name}: no release found`];
+    const layer = !c.layer_installed ? `CuNNy: not installed${c.latest_version ? ` (Vela ${c.latest_version})` : ""}`
+        : c.latest_version && c.latest_version !== c.layer_installed ? `CuNNy from Vela ${c.layer_installed} · Vela ${c.latest_version} available`
+            : `CuNNy from Vela ${c.layer_installed} (latest)`;
+    const newer = c.npu_latest && c.npu_installed != null && c.npu_latest > c.npu_installed;
+    const npu = c.npu_installed == null ? `NPU package: not installed${c.npu_latest ? ` (${c.npu_latest})` : ""}`
+        : c.npu_mode === "system" ? `NPU package ${c.npu_installed}, Vela's system install${newer ? ` · ${c.npu_latest} available in Vela` : ""}`
+            : `NPU package ${c.npu_installed}${newer ? ` · ${c.npu_latest} available` : " (latest)"}`;
+    return [layer, npu];
 }
 function PluginUpdateSection() {
     const [info, setInfo] = SP_REACT.useState(null);
@@ -328,15 +442,35 @@ function PluginUpdateSection() {
     const [checking, setChecking] = SP_REACT.useState(false);
     const [updating, setUpdating] = SP_REACT.useState(false);
     const [notice, say] = useNotice();
-    const refresh = async (force = false) => {
+    const checks = SP_REACT.useRef(0);
+    const updateParts = async () => {
         try {
-            setChecking(true);
-            const [status, parts] = await Promise.all([
-                getPluginUpdateStatus(force),
-                getComponentUpdates(force).catch((e) => ({ status: "error", message: String(e) })),
-            ]);
+            setUpdating(true);
+            say.progress("Updating CuNNy: Vela's NPU package and layer…");
+            const r = await updateUpscalers();
+            if (r.status !== "success") {
+                say.fail(r.message || "Could not update CuNNy.");
+                return;
+            }
+            say.done(r.installed?.length ? `Installed ${r.installed.join(" and ")}. Games started from now on use it.` : "CuNNy is up to date.");
+            void refresh(true);
+        }
+        catch (e) {
+            say.fail(String(e));
+            await logError(`PluginUpdateSection -> upscalers: ${String(e)}`);
+        }
+        finally {
+            setUpdating(false);
+        }
+    };
+    // The plugin's line and the upscalers' show each as soon as its own answer comes; a newer check drops older answers.
+    const refresh = async (force = false) => {
+        const check = ++checks.current;
+        setChecking(true);
+        const plugin = answerWithin(getPluginUpdateStatus(force), CHECK_WAIT_MS, "PluginUpdateSection -> status").then((status) => {
+            if (check !== checks.current)
+                return;
             setInfo(status);
-            setComponents(parts);
             let updatedTo = null;
             try {
                 updatedTo = localStorage.getItem(UPDATED_KEY);
@@ -346,13 +480,14 @@ function PluginUpdateSection() {
             catch (e) { }
             if (updatedTo && updatedTo === status?.installed_version)
                 say.done(`Updated to v${updatedTo}.`);
-        }
-        catch (e) {
-            await logError(`PluginUpdateSection -> status: ${String(e)}`);
-        }
-        finally {
+        });
+        const parts = answerWithin(getComponentUpdates(force), CHECK_WAIT_MS, "PluginUpdateSection -> components").then((answer) => {
+            if (check === checks.current)
+                setComponents(answer);
+        });
+        await Promise.all([plugin, parts]);
+        if (check === checks.current)
             setChecking(false);
-        }
     };
     SP_REACT.useEffect(() => {
         void refresh();
@@ -396,14 +531,18 @@ function PluginUpdateSection() {
                 : `Plugin v${info.installed_version || "?"} installed (latest)`;
     const size = info?.size ? ` (${Math.max(1, Math.round(info.size / 1048576))} MB)` : "";
     const notePoints = info?.update_available ? releaseNotePoints(info.notes) : [];
-    const componentLines = components?.status === "success" ? (components.components || []).map(componentLine)
-        : components ? [components.message || "Could not check the upscalers' components."] : [];
+    const parts = components?.status === "success" ? components.components || [] : [];
+    const partLines = components?.status === "success" ? parts.flatMap(componentLines)
+        : components && components.message !== NO_BACKEND ? [components.message || "Could not check the upscalers' components."] : [];
+    const partsUpdate = parts.some((c) => c.update_available);
     return h(DFL.PanelSection, { title: "Updates" },
         h(TextRow, { color: info?.update_available ? COLORS.warn : undefined }, statusLine),
         notePoints.length > 0 && h(TextRow, { color: COLORS.muted }, notePoints.map((point, i) => h("div", { key: i, style: { marginTop: i ? "4px" : 0 } }, `• ${point}`))),
-        componentLines.length > 0 && h(TextRow, { color: COLORS.muted },
-            h("div", null, "Upscalers, for a later release:"),
-            componentLines.map((line, i) => h("div", { key: i, style: { marginTop: "4px" } }, `• ${line}`))),
+        partLines.length > 0 && h(TextRow, { color: COLORS.muted },
+            h("div", null, "Upscalers:"),
+            partLines.map((line, i) => h("div", { key: i, style: { marginTop: "4px" } }, `• ${line}`))),
+        partsUpdate && h(DFL.PanelSectionRow, null,
+            h(DFL.ButtonItem, { layout: "below", onClick: () => void updateParts(), disabled: updating }, updating ? "Updating…" : "Update CuNNy")),
         h(DFL.PanelSectionRow, null, info?.update_available
             ? h(DFL.ButtonItem, { layout: "below", onClick: () => void update(), disabled: updating }, updating ? "Updating…" : `Update to v${info.latest_version}${size}`)
             : h(DFL.ButtonItem, { layout: "below", onClick: () => void refresh(true), disabled: checking || updating }, checking ? "Checking…" : "Check for updates")),
@@ -414,12 +553,8 @@ function MainContent() {
     // ARM64 or not, from the backend; null until it answers.
     const [host, setHost] = SP_REACT.useState(null);
     SP_REACT.useEffect(() => {
-        getHostInfo()
-            .then((r) => setHost(r && r.status === "success" ? r : { arm64: false, message: r?.message }))
-            .catch((e) => {
-            setHost({ arm64: false, message: String(e) });
-            void logError(`MainContent -> host: ${String(e)}`);
-        });
+        void answerWithin(getHostInfo(), HOST_WAIT_MS, "MainContent -> host")
+            .then((r) => setHost(r && r.status === "success" ? r : { arm64: false, message: r?.message }));
     }, []);
     return h("div", { className: "mako-panel" },
         h("style", null, panelCss()),

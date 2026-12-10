@@ -9,9 +9,10 @@ presenting the game's own frames and the game runs on.
 
 The launch option is `~/.jedi-lsfg` before `%command%` (on Armada right before its armada-game-launch). For a game
 turned on, that wrapper exports ENABLE_MAKO, MAKO_CONFIG and MAKO_PROFILE=jedi-<appid>, and turns gamescope's WSI
-layer and other lsfg-vk layers off. MAKO rereads its config while the game runs (an unreadable one keeps the last),
-so a new target FPS reaches a running game. Every file is written to a temporary name and renamed into place, so a
-running game never reads half a file or a half-copied library.
+layer and other lsfg-vk layers off; it runs CuNNy (cunny.py) for the games that have it instead. MAKO rereads its
+config while the game runs (an unreadable one keeps the last), so a new target FPS reaches a running game. Every file
+is written to a temporary name and renamed into place, so a running game never reads half a file or a half-copied
+library.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ import shutil
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any, Dict, Iterable
+from typing import Any, Callable, Dict, Iterable, Optional
 
 # Launch options that name ~/.jedi-lsfg (2.x and the x86_64 plugin wrote it too) keep working, so its name stays.
 WRAPPER_FILENAME = ".jedi-lsfg"
@@ -121,6 +122,8 @@ class MakoLayer:
         self.lib_path = self.lib_dir / LIB_FILENAME
         self.vkd3d_path = self.lib_dir / VKD3D_SHADER_FILENAME
         self._lock = threading.RLock()
+        # Other games ~/.jedi-lsfg runs, with their lines ({appid: [shell lines]}): CuNNy's (cunny.Cunny.wrapper_games).
+        self.other_games: Optional[Callable[[], Dict[str, list]]] = None
 
     # ----- values -----
 
@@ -247,40 +250,55 @@ class MakoLayer:
         return [appid, str((value << 32) | 0x02000000)] if value & 0x80000000 else [appid]
 
     def _render_wrapper(self, state: Dict[str, Any]) -> str:
-        # Without Lossless Scaling there is no model to run: no game is matched, so none loads the layer.
-        appids = sorted(state["apps"], key=int) if state["dll"] else []
-        lines = ["#!/bin/sh", WRAPPER_MARKER, "# MAKO frame generation for the games Mako-Armada turned it on for."]
+        # Without Lossless Scaling there is no model to run: no game is matched for MAKO, so none loads the layer.
+        mako = sorted(state["apps"], key=int) if state["dll"] else []
+        others = self.other_games() if self.other_games else {}
+        others = {appid: lines for appid, lines in others.items() if appid not in mako}
+        lines = ["#!/bin/sh", WRAPPER_MARKER,
+                 "# MAKO frame generation and CuNNy for the games Mako-Armada turned them on for."]
         if state["apps"] and not state["dll"]:
-            lines.append("# Off: Lossless Scaling isn't installed.")
+            lines.append("# MAKO is off: Lossless Scaling isn't installed.")
         lines.extend([
             "",
             "appid=",
             'for candidate in "${SteamAppId-}" "${SteamGameId-}" "${STEAM_COMPAT_APP_ID-}" "${UMU_STEAM_GAME_ID-}"; do',
             '  case "$candidate" in',
         ])
-        for appid in appids:
+        for appid in sorted([*mako, *others], key=int):
             lines.append(f"    {'|'.join(self._game_ids(appid))}) appid={appid} ;;")
         lines.extend([
             "  esac",
             '  if [ -n "$appid" ]; then break; fi',
             "done",
-            'if [ -n "$appid" ]; then',
-            f"  MAKO_CONFIG={shlex.quote(str(self.config_path))}",
-            f'  MAKO_PROFILE="{PROFILE_PREFIX}$appid"',
-            f"  {ENABLE_ENV}=1",
-            f"  MAKO_VKD3D_SHADER_PATH={shlex.quote(str(self.vkd3d_path))}",
-            f"  MAKO_PRESENT_ACQUIRE_TIMEOUT_MS={PRESENT_ACQUIRE_TIMEOUT_MS}",
-            "  MAKO_DISABLE_HDR_EXPOSURE=1",
-            f"  export MAKO_CONFIG MAKO_PROFILE {ENABLE_ENV} MAKO_VKD3D_SHADER_PATH MAKO_PRESENT_ACQUIRE_TIMEOUT_MS "
-            "MAKO_DISABLE_HDR_EXPOSURE",
-            "  # MAKO's own launcher turns gamescope's WSI layer off: in Game Mode it otherwise takes the game's frames",
-            "  # past the frame generation layer, and both pacing the frames collapses the frame rate.",
-            "  DISABLE_GAMESCOPE_WSI=1; ENABLE_GAMESCOPE_WSI=0; export DISABLE_GAMESCOPE_WSI ENABLE_GAMESCOPE_WSI",
-            "  # One frame generation layer per swapchain: lsfg-vk's stay off.",
         ])
-        for name in COMPETING_DISABLE_ENVS:
-            lines.append(f"  {name}=1; export {name}")
-        lines.extend(["fi", 'exec "$@"', ""])
+        if mako or others:
+            lines.append('case "$appid" in')
+        if mako:
+            lines.extend([
+                f"  {'|'.join(mako)})",
+                f"    MAKO_CONFIG={shlex.quote(str(self.config_path))}",
+                f'    MAKO_PROFILE="{PROFILE_PREFIX}$appid"',
+                f"    {ENABLE_ENV}=1",
+                f"    MAKO_VKD3D_SHADER_PATH={shlex.quote(str(self.vkd3d_path))}",
+                f"    MAKO_PRESENT_ACQUIRE_TIMEOUT_MS={PRESENT_ACQUIRE_TIMEOUT_MS}",
+                "    MAKO_DISABLE_HDR_EXPOSURE=1",
+                f"    export MAKO_CONFIG MAKO_PROFILE {ENABLE_ENV} MAKO_VKD3D_SHADER_PATH MAKO_PRESENT_ACQUIRE_TIMEOUT_MS "
+                "MAKO_DISABLE_HDR_EXPOSURE",
+                "    # MAKO's own launcher turns gamescope's WSI layer off: in Game Mode it otherwise takes the game's",
+                "    # frames past the frame generation layer, and both pacing the frames collapses the frame rate.",
+                "    DISABLE_GAMESCOPE_WSI=1; ENABLE_GAMESCOPE_WSI=0; export DISABLE_GAMESCOPE_WSI ENABLE_GAMESCOPE_WSI",
+                "    # One frame generation layer per swapchain: lsfg-vk's stay off.",
+            ])
+            for name in COMPETING_DISABLE_ENVS:
+                lines.append(f"    {name}=1; export {name}")
+            lines.append("    ;;")
+        for appid in sorted(others, key=int):
+            lines.append(f"  {appid})")
+            lines.extend(f"    {line}" for line in others[appid])
+            lines.append("    ;;")
+        if mako or others:
+            lines.append("esac")
+        lines.extend(['exec "$@"', ""])
         return "\n".join(lines)
 
     def _render_manifest(self) -> str:
@@ -321,6 +339,17 @@ class MakoLayer:
         self._write_file(self.config_path, self._render_config(state), 0o644)
         self._write_file(self.state_path, json.dumps(state, indent=2, sort_keys=True) + "\n", 0o644)
         self._write_file(self.wrapper_path, self._render_wrapper(state), 0o755)
+
+    def enabled_apps(self) -> list:
+        with self._lock:
+            return sorted(self._read_state()["apps"], key=int)
+
+    def refresh_wrapper(self) -> None:
+        """Rewrites ~/.jedi-lsfg after other_games changed (a running game keeps the one it started with)."""
+        with self._lock:
+            state = self._read_state()
+            if state["apps"] or self.wrapper_path.exists() or (self.other_games and self.other_games()):
+                self._write_all(state)
 
     def installed(self) -> bool:
         return self.lib_path.is_file() and self.vkd3d_path.is_file() and self.manifest_path.is_file()

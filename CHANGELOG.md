@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.2.0
+
+### Added
+- **CuNNy HQ upscaling on the NPU**, per game: a new **Upscaler** choice next to MAKO. The game renders at half the screen (Steam's resolution for it is set to 960×540 on a 1080p screen, 960×600 on 1200p, 1280×720 on 1440p) and Vela's CuNNy HQ network upscales it 2× on the NPU. Only the highest-quality network, with fixed settings: no extra sharpening, edge smoothing before and after, no temporal pass. Turning it off gives back the resolution the game had, and reaches a running game at once.
+- The first time, the plugin downloads [Vela](https://github.com/zrprod9-cmyk/vela)'s password-free NPU package (about 86 MB) and the CuNNy layer from Vela's release zip (22 MB), and starts the NPU service. It needs Armada 20261206 or newer. An NPU package Vela already installed is used as it is, and the two plugins share one copy.
+- **Update CuNNy** in the **Updates** section, when Vela has a newer NPU package or layer.
+
+### Changed
+- **A game runs MAKO or CuNNy, not both:** MAKO needs gamescope's WSI layer off and CuNNy needs it on. Turning one on turns the other off for that game.
+- **Games with an anti-cheat get neither MAKO nor CuNNy.** Easy Anti-Cheat, BattlEye, Vanguard and others can take a Vulkan layer for a cheat and ban the account, so the controls are locked for such a game. Games that had MAKO on before are turned off when the plugin loads.
+- The panel's per-game section is now called **Game**.
+
+### Fixed
+- The **Updates** section could stay on "Checking for updates…" for good: the plugin's line waited for the Vela and XeSS lookups, and a failed check never left that line. Each line now shows as soon as its own answer comes, and a check that fails says why.
+- An update check now answers within 40 seconds whatever the network does. Vela and XeSS are read at the same time, each request gets 15 seconds, and once Python's own HTTPS can't connect the check goes straight to the system's curl.
+- When the plugin's backend doesn't answer at all, the panel says so, with what to do, instead of "Loading…".
+
 ## 3.1.0
 
 ### Added
