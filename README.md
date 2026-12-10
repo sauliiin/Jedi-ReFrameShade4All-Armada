@@ -31,13 +31,11 @@ MAKO's Fractional Adaptive mode fills the gap between the game's own frame rate 
 
 FSR 4.1 Lite uses Vela's **FSR 4 Fast** mode on the GPU. The **XeSS 3.0** option uses the Super Resolution DLL from Intel's XeSS 3.0 SDK with Vela's OptiScaler fork. Select the compatible upscaler listed in the panel in the game's graphics menu. Set quality or performance in the game and restart it after switching providers in the plugin.
 
-**XeSS 2.0.2.53 · Test** downloads the older Super Resolution DLL from Intel's XeSS SDK 2.1.0 on first use. In **Silent Hill f**, select **FSR 3.1** in the game, choose the XeSS test option in the plugin, and restart the game. If the test crashes or the device restarts, the following launch skips the test runtime. Select **Off**, then reselect it to retry.
-
 The plugin looks for the game's upscaler DLLs. Some games compile their upscaler into the executable and show CuNNy as a result. FSR and XeSS use a private bubblewrap overlay at launch to load OptiScaler. If the mount fails, the game starts with its usual files.
 
 ### FSR 4 for DirectX 12
 
-Games with a detected DirectX 12 FSR 3.1 input also offer **FSR 4.0.2c INT8**, **Cyboman FSR 4.1.2 Lite Lossy**, and **HelixSR HLX FSR 4**. The AMD FSR 4.1.2 models and Valve FSR 4.1.1 INT8 are marked **Test** and still show diagnostic overlays. Those options need `7z`, `7zz`, `7za`, or `bsdtar` to open the FidelityFX SDK archive. The plugin downloads the selected runtime on first use.
+Games with a detected DirectX 12 FSR 3.1 input also offer **FSR 4.0.2c INT8**, **Cyboman FSR 4.1.2 Lite Lossy**, and **HelixSR HLX FSR 4**. The plugin downloads the selected runtime on first use.
 
 In **Silent Hill f**, select **FSR 3.1** in the game's graphics menu, choose an FSR 4 option in the plugin and restart the game. If a launch crashes or the device restarts, the following launch skips the selected runtime. Select **Off**, then reselect the FSR 4 option to retry.
 
@@ -55,7 +53,7 @@ CuNNy HQ is the highest-quality network of Vela's universal NPU upscaler. With i
 
 **New install:** Decky → Settings → Developer → **Install Plugin from URL**, with the zip of the [latest release](https://github.com/sauliiin/Jedi-ReFrameShade4All-Armada/releases/latest). Later releases install from the panel's **Updates** section.
 
-**From Mako-Armada:** Use **Check for updates** to get the features and the new panel title. To show the new name in Decky's plugin list, install the ZIP named `Jedi-Armada-3.6.0-decky.zip` through Decky's **Install Plugin from URL**. Restart Decky if its plugin list still shows the old name.
+**From Mako-Armada 3.6.0:** Use **Check for updates** to update the plugin. To apply the Jedi-Armada name in Decky's plugin list, install the latest release ZIP through Decky's **Install Plugin from URL**. Use the same installation method when upgrading from 3.5.0 or older. Restart Decky if its plugin list still shows the old name.
 
 **From Jedi ReFrameShade4All — Armada 2.x:**
 
@@ -65,10 +63,7 @@ CuNNy HQ is the highest-quality network of Vela's universal NPU upscaler. With i
 
 Games that had frame generation on keep it, all on MAKO, at a 60 FPS target. The lsfg-vk layer 2.x installed is deleted.
 
-**The Updates section** checks this repository's releases and installs a newer plugin with one press. It also shows the upscalers' parts, installed and newest:
-
-- **CuNNy**, **Vela OptiScaler** and **Vela's NPU package** from [Vela](https://github.com/zrprod9-cmyk/vela). An NPU package installed as a system extension is updated from Vela.
-- **[Intel XeSS SDK](https://github.com/intel/xess)**, for XeSS 3.0. **Update upscalers** updates installed components when a new version is available.
+**The Updates section** checks this repository's releases and installs a newer plugin with one press. Each upscaler downloads the files it needs on first use.
 
 GitHub's API allows 60 requests an hour per public IP, shared by the whole network. When it refuses, the check reads the same facts from github.com's release pages. A check answers within 40 seconds; one that takes longer says so.
 

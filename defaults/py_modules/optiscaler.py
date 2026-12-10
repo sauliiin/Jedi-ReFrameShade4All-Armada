@@ -10,9 +10,8 @@ import tempfile
 import zipfile
 
 from cunny import _write_atomic
-from opti_launch import (
-    FSR_PROVIDER, OPTIPATCHER, PROVIDERS, TRIAL_PROVIDERS, VELA_FILES, XESS_DLL, attempt_marker, component,
-)
+from fsr_preview import trial_marker
+from opti_launch import FSR_PROVIDER, OPTIPATCHER, PROVIDERS, VELA_FILES, XESS_DLL, component
 
 
 DX12_FFX_INPUTS = {"amd_fidelityfx_dx12.dll", "amd_fidelityfx_loader_dx12.dll",
@@ -108,13 +107,11 @@ class OptiScaler:
 
     def set(self, appid, provider, target=None):
         path = self.settings_path(appid)
-        previous = self.selected(appid)
         if provider == "off":
             path.unlink(missing_ok=True)
         else:
             _write_atomic(path, json.dumps({**target, "provider": provider}).encode("utf-8"), 0o644)
-        for choice in {previous, provider} & TRIAL_PROVIDERS:
-            attempt_marker(self.root, appid, choice).unlink(missing_ok=True)
+        trial_marker(self.root, appid).unlink(missing_ok=True)
 
     def wrapper_games(self):
         with self.lock:

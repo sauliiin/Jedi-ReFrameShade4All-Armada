@@ -41,9 +41,7 @@ const disableFg = callable("disable_fg");
 const setFgTargetFps = callable("set_fg_target_fps");
 const getPluginUpdateStatus = callable("get_plugin_update_status");
 const installPluginUpdate = callable("install_plugin_update");
-const getComponentUpdates = callable("get_component_updates");
 const setGameUpscaler = callable("set_upscaler");
-const updateUpscalers = callable("update_upscalers");
 
 // The backend answers an update check within 40 s and the host question at once: a call that takes longer than this
 // means the backend isn't running, and the panel says so instead of waiting for good.
@@ -237,14 +235,10 @@ const FSR_DX12_LABELS = {
     int8402c: "FSR 4.0.2c INT8",
     cyboman412: "Cyboman FSR 4.1.2 Lite Lossy",
     helixfsr4: "HelixSR HLX FSR 4",
-    amd412lite: "AMD FSR 4.1.2 Lite · Test",
-    amd412full: "AMD FSR 4.1.2 INT8 · Test",
-    amd412rdna2: "AMD FSR 4.1.2 RDNA2 INT8 · Test",
-    valve411: "Valve FSR 4.1.1 INT8 · Test",
 };
 const UPSCALER_LABEL = {
     off: "Off", cunny: "CuNNy HQ · NPU", fsr4lite: "FSR 4.1 Lite", xess: "XeSS 3.0",
-    xess202: "XeSS 2.0.2.53 · Test", ...FSR_DX12_LABELS,
+    ...FSR_DX12_LABELS,
 };
 function upscalerNote(fg) {
     if (fg.anticheat)
@@ -396,8 +390,6 @@ function FrameGenSection() {
                 say.progress(`Preparing ${FSR_DX12_LABELS[choice]}…`);
             else if ((choice === "xess" && (!fg.xess_ready || !fg.opti_ready)) || (choice === "fsr4lite" && !fg.opti_ready))
                 say.progress(`Downloading components for ${UPSCALER_LABEL[choice]}…`);
-            else if (choice === "xess202" && (!fg.xess_test_ready || !fg.opti_ready))
-                say.progress("Preparing XeSS 2.0.2.53…");
             const nonSteam = !!games.find((g) => g.appid === appid)?.non_steam;
             const r = await setGameUpscaler(appid, choice, nonSteam, cunny ? screenSize() : null, cunny ? await getResolution(id) : "");
             if (r.status !== "success") {
@@ -466,79 +458,29 @@ const releaseNotePoints = (notes) => String(notes || "")
     .split(/\r?\n/)
     .filter((line) => /^\s*[-*]\s+/.test(line))
     .map((line) => line.replace(/^\s*[-*]\s+/, "").replace(/\*\*|`/g, ""));
-// Components installed on the device and their latest releases.
-function componentLines(c) {
-    if (c.message)
-        return [`${c.name}: ${c.message}`];
-    if (c.id !== "vela")
-        return [componentVersion(c.name, c.installed_version, c.latest_version)];
-    const layer = !c.layer_installed ? `CuNNy: not installed${c.latest_version ? ` (Vela ${c.latest_version})` : ""}`
-        : c.latest_version && c.latest_version !== c.layer_installed ? `CuNNy from Vela ${c.layer_installed} · Vela ${c.latest_version} available`
-            : `CuNNy from Vela ${c.layer_installed} (latest)`;
-    const newer = c.npu_latest && c.npu_installed != null && c.npu_latest > c.npu_installed;
-    const npu = c.npu_installed == null ? `NPU package: not installed${c.npu_latest ? ` (${c.npu_latest})` : ""}`
-        : c.npu_mode === "system" ? `NPU package ${c.npu_installed}, Vela's system install${newer ? ` · ${c.npu_latest} available in Vela` : ""}`
-            : `NPU package ${c.npu_installed}${newer ? ` · ${c.npu_latest} available` : " (latest)"}`;
-    return [layer, componentVersion("Vela Frame Generation", c.fg_installed, c.latest_version),
-        npu, componentVersion("Vela OptiScaler", c.opti_installed, c.latest_version)];
-}
-function componentVersion(name, installed, latest) {
-    if (!installed)
-        return `${name}: not installed${latest ? ` (${latest})` : ""}`;
-    return `${name} ${installed}${latest && latest !== installed ? ` · ${latest} available` : ""}`;
-}
 function PluginUpdateSection() {
     const [info, setInfo] = SP_REACT.useState(null);
-    const [components, setComponents] = SP_REACT.useState(null);
     const [checking, setChecking] = SP_REACT.useState(false);
     const [updating, setUpdating] = SP_REACT.useState(false);
     const [notice, say] = useNotice();
     const checks = SP_REACT.useRef(0);
-    const updateParts = async () => {
-        try {
-            setUpdating(true);
-            say.progress("Updating components…");
-            const r = await updateUpscalers();
-            if (r.status !== "success") {
-                say.fail(r.message || "Could not update the components.");
-                return;
-            }
-            say.done(r.installed?.length ? `Installed ${r.installed.join(" and ")}.` : "Components are up to date.");
-            void refresh(true);
-        }
-        catch (e) {
-            say.fail(String(e));
-            await logError(`PluginUpdateSection -> upscalers: ${String(e)}`);
-        }
-        finally {
-            setUpdating(false);
-        }
-    };
-    // The plugin's line and the upscalers' show each as soon as its own answer comes; a newer check drops older answers.
     const refresh = async (force = false) => {
         const check = ++checks.current;
         setChecking(true);
-        const plugin = answerWithin(getPluginUpdateStatus(force), CHECK_WAIT_MS, "PluginUpdateSection -> status").then((status) => {
-            if (check !== checks.current)
-                return;
-            setInfo(status);
-            let updatedTo = null;
-            try {
-                updatedTo = localStorage.getItem(UPDATED_KEY);
-                if (updatedTo)
-                    localStorage.removeItem(UPDATED_KEY);
-            }
-            catch (e) { }
-            if (updatedTo && updatedTo === status?.installed_version)
-                say.done(`Updated to v${updatedTo}.`);
-        });
-        const parts = answerWithin(getComponentUpdates(force), CHECK_WAIT_MS, "PluginUpdateSection -> components").then((answer) => {
-            if (check === checks.current)
-                setComponents(answer);
-        });
-        await Promise.all([plugin, parts]);
-        if (check === checks.current)
-            setChecking(false);
+        const status = await answerWithin(getPluginUpdateStatus(force), CHECK_WAIT_MS, "PluginUpdateSection -> status");
+        if (check !== checks.current)
+            return;
+        setInfo(status);
+        setChecking(false);
+        let updatedTo = null;
+        try {
+            updatedTo = localStorage.getItem(UPDATED_KEY);
+            if (updatedTo)
+                localStorage.removeItem(UPDATED_KEY);
+        }
+        catch (e) { }
+        if (updatedTo && updatedTo === status?.installed_version)
+            say.done(`Updated to v${updatedTo}.`);
     };
     SP_REACT.useEffect(() => {
         void refresh();
@@ -582,18 +524,9 @@ function PluginUpdateSection() {
                 : `Plugin v${info.installed_version || "?"} installed (${info.installed_version?.includes("-test.") ? "test build" : "latest"})`;
     const size = info?.size ? ` (${Math.max(1, Math.round(info.size / 1048576))} MB)` : "";
     const notePoints = info?.update_available ? releaseNotePoints(info.notes) : [];
-    const parts = components?.status === "success" ? components.components || [] : [];
-    const partLines = components?.status === "success" ? parts.flatMap(componentLines)
-        : components && components.message !== NO_BACKEND ? [components.message || "Could not check the upscalers' components."] : [];
-    const partsUpdate = parts.some((c) => c.update_available);
     return h(DFL.PanelSection, { title: "Updates" },
         h(TextRow, { color: info?.update_available ? COLORS.warn : undefined }, statusLine),
         notePoints.length > 0 && h(TextRow, { color: COLORS.muted }, notePoints.map((point, i) => h("div", { key: i, style: { marginTop: i ? "4px" : 0 } }, `• ${point}`))),
-        partLines.length > 0 && h(TextRow, { color: COLORS.muted },
-            h("div", null, "Components"),
-            partLines.map((line, i) => h("div", { key: i, style: { marginTop: "4px" } }, `• ${line}`))),
-        partsUpdate && h(DFL.PanelSectionRow, null,
-            h(DFL.ButtonItem, { layout: "below", onClick: () => void updateParts(), disabled: updating }, updating ? "Updating…" : "Update components")),
         h(DFL.PanelSectionRow, null, info?.update_available
             ? h(DFL.ButtonItem, { layout: "below", onClick: () => void update(), disabled: updating }, updating ? "Updating…" : `Update to v${info.latest_version}${size}`)
             : h(DFL.ButtonItem, { layout: "below", onClick: () => void refresh(true), disabled: checking || updating }, checking ? "Checking…" : "Check for updates")),

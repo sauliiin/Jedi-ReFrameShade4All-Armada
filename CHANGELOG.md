@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.6.1
+
+- Removed the XeSS 2.0.2.53, AMD FSR 4.1.2 and Valve FSR 4.1.1 test options. The three FSR 4 options tested in Silent Hill f appear first after Off.
+- Removed the Components field from Updates.
+
 ## 3.6.0
 
 - Renamed the Decky plugin to Jedi-Armada.

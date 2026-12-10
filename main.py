@@ -28,9 +28,7 @@ import optiscaler  # noqa: E402
 import releases  # noqa: E402
 from cunny import UNSUPPORTED_SCREEN, Cunny, resolution_for  # noqa: E402
 from mako_layer import MakoLayer, TARGET_FPS_MIN, WRAPPER_TOKEN  # noqa: E402
-from opti_launch import (  # noqa: E402
-    BASE_PROVIDERS, PROVIDERS, TRIAL_PROVIDERS, XESS_TEST, attempt_marker, prefer_fsr_input,
-)
+from opti_launch import BASE_PROVIDERS, PROVIDERS, prefer_fsr_input  # noqa: E402
 from vela_framegen import VelaFrameGen  # noqa: E402
 
 PLUGIN_NAME = "Jedi-Armada"
@@ -89,11 +87,6 @@ VELA_REPO = "zrprod9-cmyk/vela"
 VELA_ZIP_RE = re.compile(r"^vela-(\d+(?:\.\d+)+)\.zip$")
 VELA_NPU_RE = re.compile(r"^vela-npu-user-(\d+)\.tar\.zst$")
 XESS_REPO = "intel/xess"
-XESS_TEST_ASSET = {
-    "version": "2.1.0",
-    "url": "https://github.com/intel/xess/releases/download/v2.1.0/XeSS_SDK_2.1.0.zip",
-    "sha256": "dbcd513934c8b9b4aa7ae6897c57ce16110ca4dcb229fe6f45a9b6d4dac18253",
-}
 XESS_ZIP_RE = re.compile(r"^XeSS_SDK_(3\.0(?:\.\d+)?)\.zip$")
 RELEASES_CACHE_SECONDS = 600
 # An update check reads up to three small pages per repository. Each gets CHECK_TIMEOUT, and a whole check answers
@@ -524,7 +517,7 @@ class Plugin:
         opti = self._opti()
         provider = "cunny" if cunny["enabled"] else opti.selected(appid)
         inputs = target["inputs"] if target else []
-        if target and (provider in fsr_preview.PREVIEWS or prefer_fsr_input(appid, target)):
+        if target and (provider in fsr_preview.PACKS or prefer_fsr_input(appid, target)):
             inputs = ["FSR 3.1"]
         options = []
         if not blocked:
@@ -538,9 +531,8 @@ class Plugin:
             "upscaler": provider,
             "upscaler_options": options,
             "upscaler_inputs": inputs,
-            "upscaler_attempt": provider in TRIAL_PROVIDERS and attempt_marker(opti.root, appid, provider).is_file(),
+            "upscaler_attempt": provider in fsr_preview.PACKS and fsr_preview.trial_marker(opti.root, appid).is_file(),
             "opti_ready": bool(opti.version("vela")), "xess_ready": bool(opti.version("xess")),
-            "xess_test_ready": opti.version(XESS_TEST) == XESS_TEST_ASSET["version"],
         }
 
     def _fg_enable(self, appid: str, target_fps, non_steam: bool) -> dict:
@@ -644,7 +636,7 @@ class Plugin:
 
     def _opti_setup(self, provider: str, update: bool = False) -> list[str]:
         opti = self._opti()
-        preview = provider in fsr_preview.PREVIEWS
+        preview = provider in fsr_preview.PACKS
         installed = []
         with self._install_lock:
             for name, repo, pattern in (("vela", VELA_REPO, VELA_ZIP_RE), ("xess", XESS_REPO, XESS_ZIP_RE)):
@@ -659,25 +651,23 @@ class Plugin:
                 if not latest:
                     raise RuntimeError(f"No compatible asset found for {repo}.")
                 if minimum and releases.is_newer(latest["version"], minimum):
-                    raise RuntimeError(f"The FSR 4 previews need Vela OptiScaler {minimum} or newer.")
+                    raise RuntimeError(f"These FSR 4 options need Vela OptiScaler {minimum} or newer.")
                 if version and not releases.is_newer(version, latest["version"]):
                     continue
                 self._install_opti_component(opti, name, latest, repo)
                 label = "Vela OptiScaler" if name == "vela" else "XeSS SDK"
                 installed.append(f"{label} {latest['version']}")
-            if provider == XESS_TEST and opti.version(XESS_TEST) != XESS_TEST_ASSET["version"]:
-                self._install_opti_component(opti, XESS_TEST, XESS_TEST_ASSET, "Intel XeSS SDK 2.1.0")
-                installed.append("XeSS 2.0.2.53")
             if preview:
-                for pack in fsr_preview.packs_for(provider):
-                    fsr_preview.install(opti.root, pack, _download_file, _file_sha256)
+                fsr_preview.install(opti.root, provider, _download_file, _file_sha256)
         return installed
 
     @staticmethod
     def _upscalers_for(target: dict | None) -> list[str]:
         if not target:
             return ["cunny"]
-        return [*(PROVIDERS if target.get("ffx_dx12") else BASE_PROVIDERS), "cunny"]
+        if not target.get("ffx_dx12"):
+            return [*BASE_PROVIDERS, "cunny"]
+        return [*PROVIDERS, "cunny"]
 
     def _set_upscaler(self, appid, provider, non_steam, screen, previous_resolution):
         with self._selection_lock:

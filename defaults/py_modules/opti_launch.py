@@ -17,10 +17,8 @@ FSR_PROVIDER = "amd_fidelityfx_upscaler_vk.dll"
 OPTIPATCHER = "OptiScaler/plugins/OptiPatcher.asi"
 VELA_FILES = ("dxgi.dll", OPTIPATCHER, FSR_PROVIDER)
 XESS_DLL = "libxess.dll"
-XESS_TEST = "xess202"
-BASE_PROVIDERS = ("fsr4lite", "xess", XESS_TEST)
-PROVIDERS = (*BASE_PROVIDERS, *fsr_preview.PREVIEWS)
-TRIAL_PROVIDERS = frozenset((*fsr_preview.PREVIEWS, XESS_TEST))
+BASE_PROVIDERS = ("fsr4lite", "xess")
+PROVIDERS = (*fsr_preview.PACKS, *BASE_PROVIDERS)
 
 
 class ProtectedGame(Exception):
@@ -45,22 +43,15 @@ def wine_path(path):
     return "Z:" + str(path).replace("/", "\\")
 
 
-def attempt_marker(root, appid, provider):
-    if provider == XESS_TEST:
-        return root / "games" / f"{appid}.xess202-attempt"
-    return fsr_preview.trial_marker(root, appid)
-
-
 def scaler_ini(choice, inputs, live, xess, log, *, fsr_input_only=False, root=None):
     fsr = choice == "fsr4lite"
-    preview = fsr_preview.PREVIEWS.get(choice)
+    preview = choice in fsr_preview.PACKS
     if preview:
-        dx11, dx12, vk = "auto", "ffx" if preview.driver else fsr_preview.CUSTOM_NAME, "auto"
+        dx11, dx12, vk = "auto", fsr_preview.CUSTOM_NAME, "auto"
     else:
         dx11, dx12, vk = ("sgsr3_12", "sgsr3", "sgsr3") if fsr else ("xess_12", "xess", "xess")
     other_inputs = str(not fsr_input_only).lower()
     spoof = str(not fsr_input_only and "DLSS" in inputs and not {"XeSS", "FSR 3.1"}.intersection(inputs)).lower()
-    fps_overlay = "ShowFps=true\nFpsOverlayType=1\n" if preview and preview.diagnostics else ""
     config = (
         f"[Upscalers]\nDx11Upscaler={dx11}\nDx12Upscaler={dx12}\nVulkanUpscaler={vk}\n"
         "[FrameGen]\nEnabled=false\nFGInput=nofg\nFGOutput=nofg\n"
@@ -68,25 +59,17 @@ def scaler_ini(choice, inputs, live, xess, log, *, fsr_input_only=False, root=No
         f"[Plugins]\nLoadAsiPlugins={other_inputs}\n"
         f"[Inputs]\nEnableDlssInputs={other_inputs}\nEnableXeSSInputs={other_inputs}\nEnableFfxInputs=true\n"
         "UseFfxInputs=true\nUseFsr2Inputs=true\nUseFsr3Inputs=true\n"
-        f"[Menu]\nDisableSplash=true\nShortcutKey=-1\nFGShortcutKey=-1\n{fps_overlay}"
+        "[Menu]\nDisableSplash=true\nShortcutKey=-1\nFGShortcutKey=-1\n"
         f"[Log]\nLogToFile=true\nLogLevel=2\nLogFileName={wine_path(log)}\n"
         f"[Vela]\nVelaLivePath={wine_path(live)}\n"
     )
     if xess:
         config += f"[Libraries]\nXeSSPath={wine_path(xess)}\n"
     if preview:
-        pack = fsr_preview.pack_path(root, preview.pack)
+        pack = fsr_preview.pack_path(root, choice)
         config += f"[Libraries]\nOptiDllPath={wine_path(pack)}\n"
-        if preview.driver:
-            sdk = fsr_preview.pack_path(root, "sdk")
-            config += (f"FfxDx12Path={wine_path(sdk / fsr_preview.DX12_FFX)}\n"
-                       f"FfxDx12SRPath={wine_path(sdk / fsr_preview.DX12_SR)}\n")
-        watermark = str(preview.diagnostics).lower()
-        config += f"[FSR]\nUpscalerIndex=0\nFsr4EnableWatermark={watermark}\n"
-        if preview.driver:
-            config += f"Fsr4GpuSupport={preview.support}\nFsr4Model={preview.model}\n"
-        else:
-            config += f"[{fsr_preview.CUSTOM_NAME}]\nUpscalerIndex=0\n"
+        config += "[FSR]\nUpscalerIndex=0\nFsr4EnableWatermark=false\n"
+        config += f"[{fsr_preview.CUSTOM_NAME}]\nUpscalerIndex=0\n"
     return config
 
 
@@ -167,13 +150,13 @@ def launch(root, appid, settings, args):
     choice = settings["provider"]
     if choice not in PROVIDERS:
         raise ValueError("Unknown upscaler")
-    preview = choice in fsr_preview.PREVIEWS
+    preview = choice in fsr_preview.PACKS
     if preview and not settings.get("ffx_dx12"):
         raise ValueError("No DirectX 12 FSR 3.1 input was detected")
-    if preview and not all(fsr_preview.installed(root, pack) for pack in fsr_preview.packs_for(choice)):
-        raise ValueError("The FSR 4 preview files are incomplete")
+    if preview and not fsr_preview.installed(root, choice):
+        raise ValueError("The FSR 4 runtime files are incomplete")
     vela = component(root, "vela")
-    xess = component(root, choice) / XESS_DLL if choice in ("xess", XESS_TEST) else None
+    xess = component(root, "xess") / XESS_DLL if choice == "xess" else None
     if xess and not xess.is_file():
         raise ValueError("XeSS SDK is incomplete")
     sources = {name: vela / name for name in VELA_FILES if name != FSR_PROVIDER or choice == "fsr4lite"}
@@ -212,8 +195,8 @@ def launch(root, appid, settings, args):
             # Retry only when setup failed before the command began. A game exit stays a game exit.
             inside = 'touch -- "$1" || exit 125; shift; exec "$@"'
             command = [*mounts, "--", "/bin/sh", "-c", inside, "mako", str(started), *args]
-            if choice in TRIAL_PROVIDERS:
-                result = run_preview(command, env, started, attempt_marker(root, appid, choice))
+            if preview:
+                result = run_preview(command, env, started, fsr_preview.trial_marker(root, appid))
             else:
                 result = subprocess.run(command, env=env)
             return result.returncode if started.exists() else None
