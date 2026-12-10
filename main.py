@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 import zipfile
 import zlib
@@ -20,6 +21,8 @@ from pathlib import Path
 
 # Decky leaves the plugin folder itself root-owned, so Plugin Update can't create a top-level py_modules/.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "defaults" / "py_modules"))
+import npu_pkg  # noqa: E402
+import releases  # noqa: E402
 from mako_layer import MakoLayer, TARGET_FPS_MIN, WRAPPER_TOKEN  # noqa: E402
 
 PLUGIN_NAME = "Mako-Armada"
@@ -68,10 +71,18 @@ LOSSLESS_MISSING_MESSAGE = (
     "Lossless Scaling not found: install it from Steam (paid). MAKO reads its frame generation model from it."
 )
 
-# Plugin self-update from this repo's GitHub releases (pre-releases, like the MAKO binaries one, are skipped).
-PLUGIN_RELEASES_API = "https://api.github.com/repos/sauliiin/Jedi-ReFrameShade4All-Armada/releases?per_page=20"
+# Plugin self-update from this repo's GitHub releases (pre-releases, like the MAKO binaries one, are skipped). How
+# releases are read, the API's limit included: defaults/py_modules/releases.py.
+PLUGIN_REPO = "sauliiin/Jedi-ReFrameShade4All-Armada"
 PLUGIN_ZIP_RE = re.compile(r"^(?:Mako-Armada|Jedi-ReFrameShade4All(?:-Armada)?)-(\d+(?:\.\d+)+)\.zip$")
-PLUGIN_UPDATE_CACHE_SECONDS = 600
+# The upscalers' components, for a later release: the update check shows their newest releases. Vela's release carries
+# its plugin (CuNNy's and FSR 4's layers and DLLs come from it) and its password-free NPU package together.
+VELA_REPO = "zrprod9-cmyk/vela"
+VELA_ZIP_RE = re.compile(r"^vela-(\d+(?:\.\d+)+)\.zip$")
+VELA_NPU_RE = re.compile(r"^vela-npu-user-(\d+)\.tar\.zst$")
+XESS_REPO = "intel/xess"
+XESS_ZIP_RE = re.compile(r"^XeSS_SDK_(\d+(?:\.\d+)+)\.zip$")
+RELEASES_CACHE_SECONDS = 600
 REQUEST_TIMEOUT = 45
 DOWNLOAD_TIMEOUT = 900
 USER_AGENT = "Mako-Armada"
@@ -115,19 +126,6 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _parse_version(version: str) -> tuple[int, ...]:
-    if not version or not re.fullmatch(r"\d+(?:\.\d+)+", version):
-        return ()
-    return tuple(int(part) for part in version.split("."))
-
-
-def _is_newer(installed: str, latest: str) -> bool:
-    installed_tuple, latest_tuple = _parse_version(installed), _parse_version(latest)
-    if not installed_tuple or not latest_tuple:
-        return installed != latest
-    return installed_tuple < latest_tuple
-
-
 def _curl(args: list[str], timeout: int) -> subprocess.CompletedProcess:
     if not shutil.which("curl"):
         raise RuntimeError("curl isn't installed")
@@ -137,17 +135,25 @@ def _curl(args: list[str], timeout: int) -> subprocess.CompletedProcess:
                           capture_output=True, text=True, timeout=timeout, env=env)
 
 
-def _request_json(url: str):
-    request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": USER_AGENT})
+def _fetch(url: str, accept: str = "") -> tuple[str, str]:
+    """GET with urllib, or with the system's curl when urllib can't connect. Returns the URL that redirects ended
+    at, and the body."""
+    headers = {"User-Agent": USER_AGENT, **({"Accept": accept} if accept else {})}
     try:
-        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
-            return json.loads(response.read().decode("utf-8"))
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=REQUEST_TIMEOUT) as response:
+            return response.geturl(), response.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError:
+        raise   # GitHub answered: curl would get the same answer.
     except Exception as error:
         decky.logger.warning(f"[Mako-Armada] urllib request failed for {url}: {error}")
-    result = _curl(["-H", "Accept: application/vnd.github+json", "-A", USER_AGENT, url], REQUEST_TIMEOUT + 15)
-    if result.returncode != 0:
-        raise RuntimeError(result.stderr.strip() or f"curl exited with {result.returncode}")
-    return json.loads(result.stdout)
+    with tempfile.TemporaryDirectory(prefix="mako-armada-fetch-") as tmp:
+        body = Path(tmp) / "body"
+        accept_args = ["-H", f"Accept: {accept}"] if accept else []
+        result = _curl([*accept_args, "-A", USER_AGENT, "-o", str(body), "-w", "%{url_effective}", url],
+                       REQUEST_TIMEOUT + 15)
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip() or f"curl exited with {result.returncode}")
+        return result.stdout.strip(), body.read_text(encoding="utf-8", errors="replace")
 
 
 def _download_file(url: str, destination: Path) -> None:
@@ -201,7 +207,7 @@ def _parse_binary_vdf(data: bytes) -> dict:
 
 
 class Plugin:
-    _update_cache = None   # (fetched_at, release)
+    _release_cache: dict = {}   # repo -> (fetched_at, its latest release's files)
     _install_lock = threading.Lock()
 
     # ----- paths -----
@@ -430,29 +436,44 @@ class Plugin:
         except (OSError, ValueError):
             return ""
 
+    @staticmethod
+    def _release_assets(repo: str, use_cache: bool = True, every_release: bool = False) -> list[dict]:
+        cached = Plugin._release_cache.get(repo)
+        if use_cache and cached and time.time() - cached[0] < RELEASES_CACHE_SECONDS:
+            return cached[1]
+        assets = releases.latest_assets(repo, _fetch, every_release, decky.logger.warning)
+        Plugin._release_cache[repo] = (time.time(), assets)
+        return assets
+
     def _latest_release(self, use_cache: bool = True) -> dict | None:
         """Newest published release (no drafts, no pre-releases) that carries the plugin zip."""
-        cached = Plugin._update_cache
-        if use_cache and cached and time.time() - cached[0] < PLUGIN_UPDATE_CACHE_SECONDS:
-            return cached[1]
-        best = None
-        for release in _request_json(PLUGIN_RELEASES_API):
-            if release.get("draft") or release.get("prerelease"):
-                continue
-            for asset in release.get("assets") or []:
-                match = PLUGIN_ZIP_RE.match(str(asset.get("name") or ""))
-                if not match or (best and _parse_version(match.group(1)) <= _parse_version(best["version"])):
-                    continue
-                digest = str(asset.get("digest") or "")
-                best = {
-                    "version": match.group(1),
-                    "url": asset.get("browser_download_url"),
-                    "size": asset.get("size"),
-                    "sha256": digest[7:] if digest.startswith("sha256:") else "",
-                    "notes": str(release.get("body") or "")[:1500],
-                }
-        Plugin._update_cache = (time.time(), best)
-        return best
+        return releases.newest(self._release_assets(PLUGIN_REPO, use_cache, every_release=True), PLUGIN_ZIP_RE)
+
+    def _component_updates(self, use_cache: bool = True) -> list[dict]:
+        """The newest Vela release with its NPU package, and the newest XeSS SDK. One that can't be read says why;
+        the others still show."""
+        def newest(repo: str, *patterns) -> tuple[list, str]:
+            try:
+                assets = self._release_assets(repo, use_cache)
+            except Exception as error:
+                decky.logger.warning(f"[Mako-Armada] update check failed for {repo}: {error}")
+                return [None] * len(patterns), f"Could not reach GitHub: {error}"
+            return [releases.newest(assets, pattern) for pattern in patterns], ""
+
+        (vela, npu), vela_error = newest(VELA_REPO, VELA_ZIP_RE, VELA_NPU_RE)
+        (xess,), xess_error = newest(XESS_REPO, XESS_ZIP_RE)
+        installed_npu = npu_pkg.installed_package(self._home())
+        return [
+            {
+                "id": "vela",
+                "name": "Vela",
+                "latest_version": vela["version"] if vela else None,
+                "npu_latest": int(npu["version"]) if npu else None,
+                "npu_installed": installed_npu["package"] if installed_npu else None,
+                "message": vela_error,
+            },
+            {"id": "xess", "name": "XeSS SDK", "latest_version": xess["version"] if xess else None, "message": xess_error},
+        ]
 
     def _plugin_name(self) -> str:
         return getattr(decky, "DECKY_PLUGIN_NAME", "") or PLUGIN_NAME
@@ -471,11 +492,18 @@ class Plugin:
             "plugin_name": self._plugin_name(),
             "installed_version": installed,
             "latest_version": latest["version"],
-            "update_available": _is_newer(installed, latest["version"]),
+            "update_available": releases.is_newer(installed, latest["version"]),
             "url": latest["url"],
             "size": latest["size"],
             "notes": latest["notes"],
         }
+
+    async def get_component_updates(self, force: bool = False) -> dict:
+        try:
+            return {"status": "success", "components": await asyncio.to_thread(self._component_updates, not force)}
+        except Exception as error:
+            decky.logger.error(f"[Mako-Armada] component update check failed: {error}")
+            return {"status": "error", "message": str(error)}
 
     @staticmethod
     def _existing_parent(path: Path) -> Path:
@@ -566,7 +594,7 @@ class Plugin:
         installed = self._installed_version()
         try:
             latest = await asyncio.to_thread(self._latest_release, False)
-            if not latest or not _is_newer(installed, latest["version"]):
+            if not latest or not releases.is_newer(installed, latest["version"]):
                 return {"status": "error", "message": "No newer release to install."}
             changed = await asyncio.to_thread(self._apply_plugin_update, latest)
             decky.logger.info(f"[Mako-Armada] updated {installed} -> {latest['version']}: {changed}")

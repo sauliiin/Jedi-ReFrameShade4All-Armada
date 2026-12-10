@@ -24,7 +24,7 @@ MAKO's Fractional Adaptive mode fills the gap between the game's own frame rate 
 
 ## Install and update
 
-**New install:** Decky → Settings → Developer → **Install Plugin from URL**, with the zip of the [latest release](https://github.com/sauliiin/Jedi-ReFrameShade4All-Armada/releases/latest). Later releases install from the panel's **Plugin update** section.
+**New install:** Decky → Settings → Developer → **Install Plugin from URL**, with the zip of the [latest release](https://github.com/sauliiin/Jedi-ReFrameShade4All-Armada/releases/latest). Later releases install from the panel's **Updates** section.
 
 **From Jedi ReFrameShade4All — Armada 2.x:**
 
@@ -33,6 +33,13 @@ MAKO's Fractional Adaptive mode fills the gap between the game's own frame rate 
 3. Restart Decky (or the device) to clear the old entry from the plugin list.
 
 Games that had frame generation on keep it, all on MAKO, at a 60 FPS target. The lsfg-vk layer 2.x installed is deleted.
+
+**The Updates section** checks this repository's releases and installs a newer plugin with one press. It also shows the newest release of the two projects a coming release's upscalers are built on. Nothing from them is downloaded yet.
+
+- **[Vela](https://github.com/zrprod9-cmyk/vela)** and its NPU package, plus the NPU package Vela installed, if any. CuNNy and FSR 4.1 Lite will come from it.
+- **[Intel XeSS SDK](https://github.com/intel/xess)**, for XeSS 3.0.
+
+GitHub's API allows 60 requests an hour per public IP, shared by the whole network. When it refuses, the check reads the same facts from github.com's release pages.
 
 ## How it works
 
@@ -70,8 +77,10 @@ The published libraries were built this way, and `package.json` pins their SHA-2
 ## Project structure
 
 ```
-main.py                            Decky backend: host detection, games, MAKO's files, plugin update
+main.py                            Decky backend: host detection, games, MAKO's files, update check and plugin update
 defaults/py_modules/mako_layer.py  wrapper, MAKO config and layer manifest, per-game state
+defaults/py_modules/releases.py    the newest GitHub release of a repository, from the API or github.com's pages
+defaults/py_modules/npu_pkg.py     which of Vela's NPU packages is installed
 dist/index.js                      the panel, written by hand (no build step)
 package.json                       version and the two ARM64 binaries (remote_binary)
 tools/mako-arm64/                  the MAKO and vkd3d-shader ARM64 build, with their licenses

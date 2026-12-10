@@ -41,6 +41,7 @@ const disableFg = callable("disable_fg");
 const setFgTargetFps = callable("set_fg_target_fps");
 const getPluginUpdateStatus = callable("get_plugin_update_status");
 const installPluginUpdate = callable("install_plugin_update");
+const getComponentUpdates = callable("get_component_updates");
 
 // MAKO's target FPS. The slider only saves the value it settles on (each save rewrites MAKO's config).
 const FPS_MIN = 60;
@@ -293,11 +294,10 @@ function FrameGenSection() {
         appid && fg && h(DFL.PanelSectionRow, null,
             h(DFL.ToggleField, { label: "MAKO", description: fg.problem
                     ? h("span", { style: { color: COLORS.warn } }, fg.problem)
-                    : "Lossless Scaling's frame generation through MAKO 4.6.0: fills the gap to the target FPS in fractional steps, up to 4×. If it can't start, the game runs without it.", checked: fg.enabled, disabled: busy, onChange: (v) => void toggle(v) })),
+                    : "Lossless Scaling frame generation via MAKO 4.6.0, up to 4× to reach the target FPS.", checked: fg.enabled, disabled: busy, onChange: (v) => void toggle(v) })),
         appid && fg && h(DFL.PanelSectionRow, null,
             h(DFL.SliderField, { label: `Target FPS · ${fps}`, value: fps, min: FPS_MIN, max: FPS_MAX, step: 1, notchCount: FPS_NOTCHES.length, notchLabels: FPS_NOTCHES, notchTicksVisible: true, showValue: false, disabled: busy, onChange: changeFps })),
-        h(NoticeRow, { notice }),
-        h(TextRow, { color: COLORS.muted, size: "0.8em" }, "Needs Lossless Scaling from Steam. A new target reaches a running game; a game that already runs at the target gets no generated frames."));
+        h(NoticeRow, { notice }));
 }
 
 // ----- plugin update -----
@@ -309,16 +309,34 @@ const releaseNotePoints = (notes) => String(notes || "")
     .split(/\r?\n/)
     .filter((line) => /^\s*[-*]\s+/.test(line))
     .map((line) => line.replace(/^\s*[-*]\s+/, "").replace(/\*\*|`/g, ""));
+// The upscalers' components, for a later release: their newest releases, and the NPU package Vela installed, if any.
+function componentLine(c) {
+    if (c.message)
+        return `${c.name}: ${c.message}`;
+    if (!c.latest_version)
+        return `${c.name}: no release found`;
+    if (c.id !== "vela")
+        return `${c.name} ${c.latest_version}`;
+    const npu = c.npu_latest ? ` · NPU package ${c.npu_latest}` : "";
+    const installed = c.npu_installed == null ? ""
+        : c.npu_latest && c.npu_installed < c.npu_latest ? ` (${c.npu_installed} installed)` : " (installed)";
+    return `Vela ${c.latest_version}${npu}${installed}`;
+}
 function PluginUpdateSection() {
     const [info, setInfo] = SP_REACT.useState(null);
+    const [components, setComponents] = SP_REACT.useState(null);
     const [checking, setChecking] = SP_REACT.useState(false);
     const [updating, setUpdating] = SP_REACT.useState(false);
     const [notice, say] = useNotice();
     const refresh = async (force = false) => {
         try {
             setChecking(true);
-            const status = await getPluginUpdateStatus(force);
+            const [status, parts] = await Promise.all([
+                getPluginUpdateStatus(force),
+                getComponentUpdates(force).catch((e) => ({ status: "error", message: String(e) })),
+            ]);
             setInfo(status);
+            setComponents(parts);
             let updatedTo = null;
             try {
                 updatedTo = localStorage.getItem(UPDATED_KEY);
@@ -374,13 +392,18 @@ function PluginUpdateSection() {
         : info.status !== "success"
             ? info.message || "Could not check for updates."
             : info.update_available
-                ? `v${info.installed_version} installed — v${info.latest_version} available`
-                : `v${info.installed_version || "?"} installed (latest)`;
+                ? `Plugin v${info.installed_version} installed — v${info.latest_version} available`
+                : `Plugin v${info.installed_version || "?"} installed (latest)`;
     const size = info?.size ? ` (${Math.max(1, Math.round(info.size / 1048576))} MB)` : "";
     const notePoints = info?.update_available ? releaseNotePoints(info.notes) : [];
-    return h(DFL.PanelSection, { title: "Plugin update" },
+    const componentLines = components?.status === "success" ? (components.components || []).map(componentLine)
+        : components ? [components.message || "Could not check the upscalers' components."] : [];
+    return h(DFL.PanelSection, { title: "Updates" },
         h(TextRow, { color: info?.update_available ? COLORS.warn : undefined }, statusLine),
         notePoints.length > 0 && h(TextRow, { color: COLORS.muted }, notePoints.map((point, i) => h("div", { key: i, style: { marginTop: i ? "4px" : 0 } }, `• ${point}`))),
+        componentLines.length > 0 && h(TextRow, { color: COLORS.muted },
+            h("div", null, "Upscalers, for a later release:"),
+            componentLines.map((line, i) => h("div", { key: i, style: { marginTop: "4px" } }, `• ${line}`))),
         h(DFL.PanelSectionRow, null, info?.update_available
             ? h(DFL.ButtonItem, { layout: "below", onClick: () => void update(), disabled: updating }, updating ? "Updating…" : `Update to v${info.latest_version}${size}`)
             : h(DFL.ButtonItem, { layout: "below", onClick: () => void refresh(true), disabled: checking || updating }, checking ? "Checking…" : "Check for updates")),

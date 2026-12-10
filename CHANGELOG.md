@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.1.0
+
+### Added
+- **Updates** (formerly **Plugin update**) also shows the newest [Vela](https://github.com/zrprod9-cmyk/vela) release with its NPU package, and the newest [Intel XeSS SDK](https://github.com/intel/xess). A coming release's upscalers are built on them, and nothing from them is downloaded yet. An NPU package that Vela installed is shown too.
+
+### Changed
+- When GitHub's API refuses the update check (it allows 60 requests an hour per public IP, shared by the whole network), the same facts are read from github.com's release pages.
+- The **MAKO** toggle's description is shorter, and the note below the **Target FPS** slider is gone.
+
 ## 3.0.1
 
 ### Changed
