@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.5.0-test.1
+## 3.5.0
 
 - Added seven DirectX 12 FSR 4 test options for games with a detected FSR 3.1 input. The selected runtime is downloaded on first use.
 - Silent Hill f uses its FSR 3.1 input with OptiScaler when detected.
