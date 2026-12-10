@@ -244,8 +244,8 @@ function upscalerNote(fg) {
             : `Select ${input} in the game’s graphics settings. Restart the game to apply changes.`;
     }
     if (fg.cunny)
-        return `Renders at ${fg.cunny_resolution || "half the screen"}, upscaled 2× on the NPU. Instead of MAKO.`;
-    return `CuNNy HQ: the game renders at half the screen, upscaled 2× on the NPU. Instead of MAKO.${fg.cunny_ready ? "" : " The first time downloads Vela's NPU package and layer (about 110 MB)."}`;
+        return `Renders at ${fg.cunny_resolution || "half the screen"}, upscaled 2× on the NPU.`;
+    return `CuNNy HQ upscales from half the screen.${fg.cunny_ready ? "" : " First use downloads Vela's NPU package and layers."}`;
 }
 function FrameGenSection() {
     const [games, setGames] = SP_REACT.useState([]);
@@ -255,6 +255,7 @@ function FrameGenSection() {
     const [fps, setFps] = SP_REACT.useState(FPS_MIN);
     const [busy, setBusy] = SP_REACT.useState(false);
     const [notice, say] = useNotice();
+    const vela = fg?.fg_engine === "vela";
     // The game picked last: an answer for an earlier pick that arrives late is dropped.
     const picked = SP_REACT.useRef("");
     const saveTimer = SP_REACT.useRef(null);
@@ -342,7 +343,7 @@ function FrameGenSection() {
                 return;
             }
             if (!fg?.installed)
-                say.progress("Downloading MAKO Renderer…");
+                say.progress(vela ? "Preparing Vela Frame Generation…" : "Downloading MAKO Renderer…");
             const nonSteam = !!games.find((g) => g.appid === appid)?.non_steam;
             const r = await enableFg(appid, fps, nonSteam);
             if (r.status !== "success") {
@@ -352,10 +353,11 @@ function FrameGenSection() {
             SteamClient.Apps.SetAppLaunchOptions(id, withWrapper(current, true));
             if (r.cunny_off)
                 await setResolution(id, r.resolution);
-            setFg({ ...fg, installed: true, enabled: true, problem: "", cunny: false, cunny_resolution: "",
-                upscaler: fg.upscaler === "cunny" ? "off" : fg.upscaler });
+            setFg({ ...fg, installed: true, enabled: true, problem: "", fg_engine: r.fg_engine || fg.fg_engine,
+                cunny: fg.cunny && !r.cunny_off, cunny_resolution: r.cunny_off ? "" : fg.cunny_resolution,
+                upscaler: r.cunny_off ? "off" : fg.upscaler, cunny_ready: fg.cunny_ready || r.fg_engine === "vela" });
             setFps(r.target_fps);
-            say.ok(`Frame generation on, ${r.target_fps} FPS target.${r.cunny_off ? " CuNNy is off for this game: the two can't run together." : ""} Start the game.`);
+            say.ok(`${r.fg_engine === "vela" ? "Vela Frame Generation" : "MAKO"} on, ${r.target_fps} FPS target.`);
         }
         catch (e) {
             say.fail(String(e));
@@ -374,7 +376,7 @@ function FrameGenSection() {
             const current = await getLaunchOptions(id);
             const cunny = choice === "cunny";
             if (cunny && !fg.cunny_ready)
-                say.progress("Downloading Vela's NPU package and the CuNNy layer (about 110 MB)…");
+                say.progress("Preparing Vela's NPU package and layers…");
             else if ((choice === "xess" && (!fg.xess_ready || !fg.opti_ready)) || (choice === "fsr4lite" && !fg.opti_ready))
                 say.progress(`Downloading components for ${UPSCALER_LABEL[choice]}…`);
             const nonSteam = !!games.find((g) => g.appid === appid)?.non_steam;
@@ -383,14 +385,15 @@ function FrameGenSection() {
                 say.fail(r.message || "Could not set this game's upscaler.");
                 return;
             }
-            SteamClient.Apps.SetAppLaunchOptions(id, withWrapper(current, choice !== "off" || fg.enabled));
+            const fgEnabled = fg.enabled && !r.mako_off && !r.vela_off;
+            SteamClient.Apps.SetAppLaunchOptions(id, withWrapper(current, choice !== "off" || fgEnabled));
             if (r.resolution)
                 await setResolution(id, r.resolution);
-            setFg({ ...fg, enabled: fg.enabled && !r.mako_off, upscaler: choice, cunny,
+            setFg({ ...fg, enabled: fgEnabled, upscaler: choice, cunny,
                 cunny_resolution: cunny ? r.resolution : "", cunny_ready: fg.cunny_ready || cunny,
                 opti_ready: fg.opti_ready || choice === "fsr4lite" || choice === "xess", xess_ready: fg.xess_ready || choice === "xess" });
             if (cunny)
-                say.ok(`CuNNy on at ${r.resolution}, upscaled 2× on the NPU.${r.mako_off ? " MAKO is off for this game." : ""}`);
+                say.ok(`CuNNy on at ${r.resolution}, upscaled 2× on the NPU.`);
             else if (choice === "off")
                 say.ok(fg.cunny ? "CuNNy off." : "Upscaler off. Restart the game to apply.");
             else
@@ -422,9 +425,11 @@ function FrameGenSection() {
         h(DFL.PanelSectionRow, null,
             h(DFL.DropdownItem, { rgOptions: games.map((g) => ({ data: g.appid, label: gameLabel(g) })), selectedOption: appid, disabled: busy, onMenuOpened: () => void refreshGames(), onChange: (o) => pick(o.data), strDefaultLabel: "Select a game..." })),
         appid && fg && h(DFL.PanelSectionRow, null,
-            h(DFL.ToggleField, { label: "MAKO", description: fg.anticheat || fg.problem
+            h(DFL.ToggleField, { label: vela ? "Vela Frame Generation" : "MAKO", description: fg.anticheat || fg.problem
                     ? h("span", { style: { color: COLORS.warn } }, fg.anticheat || fg.problem)
-                    : "Lossless Scaling frame generation via MAKO 4.6.0, up to 4× to reach the target FPS.", checked: fg.enabled, disabled: busy || (!!fg.anticheat && !fg.enabled), onChange: (v) => void toggle(v) })),
+                    : vela ? "NPU frame generation with or without CuNNy. The layer loads when the game starts."
+                        : "Lossless Scaling frame generation via MAKO 4.6.0, up to 4× to reach the target FPS.",
+                checked: fg.enabled, disabled: busy || (!!fg.anticheat && !fg.enabled), onChange: (v) => void toggle(v) })),
         appid && fg && h(DFL.PanelSectionRow, null,
             h(DFL.SliderField, { label: `Target FPS · ${fps}`, value: fps, min: FPS_MIN, max: FPS_MAX, step: 1, notchCount: FPS_NOTCHES.length, notchLabels: FPS_NOTCHES, notchTicksVisible: true, showValue: false, disabled: busy, onChange: changeFps })),
         appid && fg && h(DFL.PanelSectionRow, null,
@@ -443,7 +448,7 @@ const releaseNotePoints = (notes) => String(notes || "")
     .split(/\r?\n/)
     .filter((line) => /^\s*[-*]\s+/.test(line))
     .map((line) => line.replace(/^\s*[-*]\s+/, "").replace(/\*\*|`/g, ""));
-// The upscalers' components: what is installed, and the newest releases.
+// Components installed on the device and their latest releases.
 function componentLines(c) {
     if (c.message)
         return [`${c.name}: ${c.message}`];
@@ -456,7 +461,8 @@ function componentLines(c) {
     const npu = c.npu_installed == null ? `NPU package: not installed${c.npu_latest ? ` (${c.npu_latest})` : ""}`
         : c.npu_mode === "system" ? `NPU package ${c.npu_installed}, Vela's system install${newer ? ` · ${c.npu_latest} available in Vela` : ""}`
             : `NPU package ${c.npu_installed}${newer ? ` · ${c.npu_latest} available` : " (latest)"}`;
-    return [layer, npu, componentVersion("Vela OptiScaler", c.opti_installed, c.latest_version)];
+    return [layer, componentVersion("Vela Frame Generation", c.fg_installed, c.latest_version),
+        npu, componentVersion("Vela OptiScaler", c.opti_installed, c.latest_version)];
 }
 function componentVersion(name, installed, latest) {
     if (!installed)
@@ -473,13 +479,13 @@ function PluginUpdateSection() {
     const updateParts = async () => {
         try {
             setUpdating(true);
-            say.progress("Updating upscaler components…");
+            say.progress("Updating components…");
             const r = await updateUpscalers();
             if (r.status !== "success") {
-                say.fail(r.message || "Could not update the upscaler components.");
+                say.fail(r.message || "Could not update the components.");
                 return;
             }
-            say.done(r.installed?.length ? `Installed ${r.installed.join(" and ")}.` : "Upscaler components are up to date.");
+            say.done(r.installed?.length ? `Installed ${r.installed.join(" and ")}.` : "Components are up to date.");
             void refresh(true);
         }
         catch (e) {
@@ -566,10 +572,10 @@ function PluginUpdateSection() {
         h(TextRow, { color: info?.update_available ? COLORS.warn : undefined }, statusLine),
         notePoints.length > 0 && h(TextRow, { color: COLORS.muted }, notePoints.map((point, i) => h("div", { key: i, style: { marginTop: i ? "4px" : 0 } }, `• ${point}`))),
         partLines.length > 0 && h(TextRow, { color: COLORS.muted },
-            h("div", null, "Upscalers:"),
+            h("div", null, "Components"),
             partLines.map((line, i) => h("div", { key: i, style: { marginTop: "4px" } }, `• ${line}`))),
         partsUpdate && h(DFL.PanelSectionRow, null,
-            h(DFL.ButtonItem, { layout: "below", onClick: () => void updateParts(), disabled: updating }, updating ? "Updating…" : "Update upscalers")),
+            h(DFL.ButtonItem, { layout: "below", onClick: () => void updateParts(), disabled: updating }, updating ? "Updating…" : "Update components")),
         h(DFL.PanelSectionRow, null, info?.update_available
             ? h(DFL.ButtonItem, { layout: "below", onClick: () => void update(), disabled: updating }, updating ? "Updating…" : `Update to v${info.latest_version}${size}`)
             : h(DFL.ButtonItem, { layout: "below", onClick: () => void refresh(true), disabled: checking || updating }, checking ? "Checking…" : "Check for updates")),

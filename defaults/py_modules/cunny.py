@@ -24,12 +24,12 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
 
-LAYER_NAME = "VK_LAYER_VELA_npusr"
-ZIP_LIBRARY = "upscale/assets/npu/libVkLayer_VELA_npusr.so"
-ZIP_MANIFEST = "upscale/assets/npu/VkLayer_VELA_npusr.json"
 LIB_DIR = Path(".local/lib/mako-armada")
+IMPLICIT_LAYERS_DIR = Path("vulkan/implicit_layer.d")
+LAYER_NAME = "VK_LAYER_VELA_npusr"
 LIB_FILENAME = "libVkLayer_VELA_npusr.so"
-MANIFEST = Path(".local/share/vulkan/implicit_layer.d/VkLayer_MAKO_ARMADA_cunny.json")
+LEGACY_MANIFEST = Path(".local/share/vulkan/implicit_layer.d/VkLayer_MAKO_ARMADA_cunny.json")
+MANIFEST = LIB_DIR / "layers" / "sr" / IMPLICIT_LAYERS_DIR / "VkLayer_VELA_npusr.json"
 CONFIG_DIR = Path(".config/jedi-lsfg-vk")
 STATE_FILENAME = "cunny.json"
 STATE_VERSION = 1
@@ -73,6 +73,42 @@ def _write_atomic(path: Path, data: bytes, mode: int) -> None:
         raise
 
 
+def write_layer_manifest(path: Path, manifest: dict, library: Path) -> None:
+    manifest["layer"]["library_path"] = os.path.relpath(library, path.parent)
+    _write_atomic(path, (json.dumps(manifest, indent=2) + "\n").encode(), 0o644)
+
+
+def install_vela_layer(vela_zip: Path, name: str, lib_path: Path, manifest_path: Path) -> None:
+    with zipfile.ZipFile(vela_zip) as archive:
+        try:
+            library = archive.read(f"upscale/assets/npu/{lib_path.name}")
+            manifest = json.loads(archive.read(f"upscale/assets/npu/{manifest_path.name}"))
+        except KeyError as error:
+            raise RuntimeError(f"Vela's zip is missing a layer file ({error}).") from None
+    layer = manifest.get("layer") if isinstance(manifest, dict) else None
+    if not isinstance(layer, dict) or layer.get("name") != name or not library.startswith(b"\x7fELF"):
+        raise RuntimeError(f"Invalid Vela Vulkan layer: {name}")
+    _write_atomic(lib_path, library, 0o755)
+    write_layer_manifest(manifest_path, manifest, lib_path)
+
+
+def prepend_layer_path(directory: Path) -> list[str]:
+    """Use one directory per layer to control their order without changing Vulkan's default search paths."""
+    quoted = shlex.quote(str(directory))
+    data_dir = shlex.quote(str(directory.parent.parent))
+    return [
+        # Steam Runtime can import layers from the host's XDG_DATA_DIRS.
+        f'XDG_DATA_DIRS={data_dir}:"${{XDG_DATA_DIRS:-/usr/local/share:/usr/share}}"',
+        "export XDG_DATA_DIRS",
+        'if [ -n "${VK_IMPLICIT_LAYER_PATH-}" ]; then',
+        f'  VK_IMPLICIT_LAYER_PATH={quoted}:"$VK_IMPLICIT_LAYER_PATH"; export VK_IMPLICIT_LAYER_PATH',
+        "else",
+        f'  VK_ADD_IMPLICIT_LAYER_PATH={quoted}"${{VK_ADD_IMPLICIT_LAYER_PATH:+:$VK_ADD_IMPLICIT_LAYER_PATH}}"',
+        "  export VK_ADD_IMPLICIT_LAYER_PATH",
+        "fi",
+    ]
+
+
 class Cunny:
     def __init__(self, home: Path, logger, lock):
         self.home = Path(home)
@@ -80,6 +116,7 @@ class Cunny:
         self._lock = lock   # MakoLayer's: both write ~/.jedi-lsfg
         self.lib_path = self.home / LIB_DIR / LIB_FILENAME
         self.manifest_path = self.home / MANIFEST
+        self.legacy_manifest = self.home / LEGACY_MANIFEST
         self.state_path = self.home / CONFIG_DIR / STATE_FILENAME
         self.live_dir = self.home / CONFIG_DIR / LIVE_DIRNAME
 
@@ -125,29 +162,28 @@ class Cunny:
     def layer_version(self) -> str:
         """The Vela release the installed layer comes from, or "" when it isn't installed."""
         with self._lock:
-            if not (self.lib_path.is_file() and self.manifest_path.is_file()):
+            if not (self.lib_path.is_file() and (self.manifest_path.is_file() or self.legacy_manifest.is_file())):
                 return ""
             return self._read_state()["vela"] or "?"
 
     def install_layer(self, vela_zip: Path, vela_version: str) -> None:
         """The layer's library and manifest from a Vela release zip; the manifest points at the library here."""
-        with zipfile.ZipFile(vela_zip) as archive:
-            try:
-                library = archive.read(ZIP_LIBRARY)
-                manifest = json.loads(archive.read(ZIP_MANIFEST))
-            except KeyError as error:
-                raise RuntimeError(f"Vela {vela_version}'s zip has no CuNNy layer ({error}).") from None
-        layer = manifest.get("layer") if isinstance(manifest, dict) else None
-        if not isinstance(layer, dict) or layer.get("name") != LAYER_NAME or not library.startswith(b"\x7fELF"):
-            raise RuntimeError(f"Vela {vela_version}'s CuNNy layer isn't the one this plugin knows.")
-        layer["library_path"] = os.path.relpath(self.lib_path, self.manifest_path.parent)
         with self._lock:
-            _write_atomic(self.lib_path, library, 0o755)
-            _write_atomic(self.manifest_path, (json.dumps(manifest, indent=2) + "\n").encode(), 0o644)
+            install_vela_layer(vela_zip, LAYER_NAME, self.lib_path, self.manifest_path)
             state = self._read_state()
             state["vela"] = vela_version
             self._write_state(state)
         self.log.info(f"[CuNNy] layer from Vela {vela_version} installed")
+
+    def migrate_manifest(self) -> None:
+        with self._lock:
+            if self.legacy_manifest.is_file() and not self.manifest_path.is_file() and self.lib_path.is_file():
+                manifest = json.loads(self.legacy_manifest.read_text(encoding="utf-8"))
+                write_layer_manifest(self.manifest_path, manifest, self.lib_path)
+
+    def remove_legacy_manifest(self) -> None:
+        if self.manifest_path.is_file():
+            self.legacy_manifest.unlink(missing_ok=True)
 
     # ----- per game -----
 
@@ -222,12 +258,14 @@ class Cunny:
                 *(f"{name}={shlex.quote(value)}" for name, value in settings),
                 "export " + " ".join(name for name, _ in settings),
                 "unset DISABLE_GAMESCOPE_WSI",
+                *prepend_layer_path(self.manifest_path.parent),
             ]
         return games
 
     def uninstall(self) -> None:
         with self._lock:
             self.manifest_path.unlink(missing_ok=True)
+            self.legacy_manifest.unlink(missing_ok=True)
             self.lib_path.unlink(missing_ok=True)
             try:
                 self.lib_path.parent.rmdir()

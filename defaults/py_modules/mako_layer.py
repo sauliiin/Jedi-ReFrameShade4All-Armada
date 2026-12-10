@@ -123,6 +123,7 @@ class MakoLayer:
         self.vkd3d_path = self.lib_dir / VKD3D_SHADER_FILENAME
         self._lock = threading.RLock()
         self.cunny_games: Optional[Callable[[], Dict[str, list]]] = None
+        self.vela_fg_games: Optional[Callable[..., Dict[str, list]]] = None
         self.optiscaler_games: Optional[Callable[[], Dict[str, list]]] = None
 
     # ----- values -----
@@ -250,13 +251,16 @@ class MakoLayer:
         return [appid, str((value << 32) | 0x02000000)] if value & 0x80000000 else [appid]
 
     def _render_wrapper(self, state: Dict[str, Any]) -> str:
-        # Without Lossless Scaling there is no model to run: no game is matched for MAKO, so none loads the layer.
-        mako = sorted(state["apps"], key=int) if state["dll"] else []
         optiscaler = self.optiscaler_games() if self.optiscaler_games else {}
         cunny = {appid: lines for appid, lines in (self.cunny_games() if self.cunny_games else {}).items()
-                 if appid not in mako and appid not in optiscaler}
+                 if appid not in optiscaler}
+        vela_fg = self.vela_fg_games(cunny) if self.vela_fg_games else {}
+        vela = {appid: [*vela_fg.get(appid, []), *cunny.get(appid, [])]
+                for appid in vela_fg.keys() | cunny.keys() if appid not in optiscaler}
+        # Vela keeps Gamescope WSI available. An old MAKO profile cannot override it.
+        mako = sorted(state["apps"].keys() - vela.keys(), key=int) if state["dll"] else []
         lines = ["#!/bin/sh", WRAPPER_MARKER,
-                 "# MAKO frame generation and upscaling for the selected games."]
+                 "# Frame generation and upscaling for the selected games."]
         if state["apps"] and not state["dll"]:
             lines.append("# MAKO is off: Lossless Scaling isn't installed.")
         lines.extend([
@@ -265,14 +269,14 @@ class MakoLayer:
             'for candidate in "${SteamAppId-}" "${SteamGameId-}" "${STEAM_COMPAT_APP_ID-}" "${UMU_STEAM_GAME_ID-}"; do',
             '  case "$candidate" in',
         ])
-        for appid in sorted(set(mako) | cunny.keys() | optiscaler.keys(), key=int):
+        for appid in sorted(set(mako) | vela.keys() | optiscaler.keys(), key=int):
             lines.append(f"    {'|'.join(self._game_ids(appid))}) appid={appid} ;;")
         lines.extend([
             "  esac",
             '  if [ -n "$appid" ]; then break; fi',
             "done",
         ])
-        if mako or cunny:
+        if mako or vela:
             lines.append('case "$appid" in')
         if mako:
             lines.extend([
@@ -293,11 +297,11 @@ class MakoLayer:
             for name in COMPETING_DISABLE_ENVS:
                 lines.append(f"    {name}=1; export {name}")
             lines.append("    ;;")
-        for appid in sorted(cunny, key=int):
+        for appid in sorted(vela, key=int):
             lines.append(f"  {appid})")
-            lines.extend(f"    {line}" for line in cunny[appid])
+            lines.extend(f"    {line}" for line in vela[appid])
             lines.append("    ;;")
-        if mako or cunny:
+        if mako or vela:
             lines.append("esac")
         if optiscaler:
             lines.append('case "$appid" in')
@@ -357,6 +361,7 @@ class MakoLayer:
         with self._lock:
             state = self._read_state()
             if (state["apps"] or self.wrapper_path.exists() or (self.cunny_games and self.cunny_games())
+                    or (self.vela_fg_games and self.vela_fg_games())
                     or (self.optiscaler_games and self.optiscaler_games())):
                 self._write_all(state)
 

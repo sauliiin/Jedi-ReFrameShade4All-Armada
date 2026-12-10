@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.4.0
+
+- Added **Vela Frame Generation** for games that offer CuNNy HQ. It uses the same per-game Target FPS control and can be enabled independently of CuNNy.
+- The plugin installs both Vela NPU layers from one ZIP and reuses the Vela NPU package.
+
 ## 3.3.0
 
 - Added FSR 4.1 Lite (Vela's FSR 4 Fast mode) and XeSS 3.0 for games with a detected compatible upscaler. CuNNy HQ appears when those options are unavailable.

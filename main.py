@@ -28,6 +28,7 @@ import releases  # noqa: E402
 from cunny import UNSUPPORTED_SCREEN, Cunny, resolution_for  # noqa: E402
 from mako_layer import MakoLayer, TARGET_FPS_MIN, WRAPPER_TOKEN  # noqa: E402
 from opti_launch import PROVIDERS  # noqa: E402
+from vela_framegen import VelaFrameGen  # noqa: E402
 
 PLUGIN_NAME = "Mako-Armada"
 
@@ -74,7 +75,7 @@ NOT_ARM64_MESSAGE = "Mako-Armada runs on Armada and other ARM64 systems only."
 LOSSLESS_MISSING_MESSAGE = (
     "Lossless Scaling not found: install it from Steam (paid). MAKO reads its frame generation model from it."
 )
-ANTICHEAT_MESSAGE = "MAKO and upscaling are unavailable for games protected by {}."
+ANTICHEAT_MESSAGE = "Frame generation and upscaling are unavailable for games protected by {}."
 
 # Plugin self-update from this repo's GitHub releases (pre-releases, like the MAKO binaries one, are skipped). How
 # releases are read, the API's limit included: defaults/py_modules/releases.py.
@@ -264,8 +265,10 @@ class Plugin:
             if getattr(self, "_mako", None) is None:
                 mako = MakoLayer(self._home(), decky.logger)
                 self._cunny_layer = Cunny(self._home(), decky.logger, mako._lock)
+                self._vela_fg_layer = VelaFrameGen(self._home(), mako._lock)
                 self._opti_layer = optiscaler.OptiScaler(self._home(), mako._lock)
                 mako.cunny_games = self._cunny_layer.wrapper_games
+                mako.vela_fg_games = self._vela_fg_layer.wrapper_games
                 mako.optiscaler_games = self._opti_layer.wrapper_games
                 self._mako = mako
         return self._mako
@@ -277,6 +280,10 @@ class Plugin:
     def _opti(self) -> optiscaler.OptiScaler:
         self._layer()
         return self._opti_layer
+
+    def _vela_fg(self) -> VelaFrameGen:
+        self._layer()
+        return self._vela_fg_layer
 
     # ----- Steam -----
 
@@ -459,21 +466,46 @@ class Plugin:
 
     # ----- frame generation -----
 
+    def _reconcile_fg(self, appid: str, use_mako: bool, blocked: bool) -> None:
+        layer, vela = self._layer(), self._vela_fg()
+        mako_state, vela_state = layer.status(appid), vela.status(appid)
+        if vela_state["enabled"] and (blocked or use_mako):
+            vela.set(appid, False)
+            layer.refresh_wrapper()
+        if mako_state["enabled"] and (blocked or (not use_mako and any(path.is_dir() for path in self._game_folders(appid)))):
+            if not blocked and not vela_state["enabled"]:
+                vela.set(appid, False, mako_state["target_fps"])
+            layer.disable(appid)
+
     def _fg_status(self, appid: str) -> dict:
-        layer = self._layer()
-        status = layer.status(appid)
-        dll = layer.find_dll(self._steam_library_paths())
-        # Held off at load (Lossless Scaling not installed then, or its library not mounted yet): back on once it is.
-        if status["enabled"] and layer.current_dll() != dll:
-            layer.repair(dll)
-        cunny = self._cunny().status(appid)
         blocked = self._anticheat(appid)
         target = self._opti_target(appid) if not blocked else None
+        with self._selection_lock:
+            self._reconcile_fg(appid, target is not None, bool(blocked))
+            return self._game_status(appid, target, blocked)
+
+    def _game_status(self, appid: str, target: dict | None, blocked: str) -> dict:
+        layer, vela = self._layer(), self._vela_fg()
+        npu = npu_pkg.installed_package(self._home())
+        dll, problem = "", ""
+        if target:
+            status = layer.status(appid)
+            dll = layer.find_dll(self._steam_library_paths())
+            if status["enabled"] and layer.current_dll() != dll:
+                layer.repair(dll)
+            problem = "" if dll else LOSSLESS_MISSING_MESSAGE
+        else:
+            status = {**vela.status(appid), "installed": bool(npu and vela.layer_version())}
+            if not npu and not blocked:
+                problem = npu_pkg.rootless_problem()
+        cunny = self._cunny().status(appid)
         provider = self._opti().selected(appid)
         return {
-            "status": "success", **status, "lossless_dll": dll, "problem": "" if dll else LOSSLESS_MISSING_MESSAGE,
+            "status": "success", **status, "lossless_dll": dll, "problem": problem,
+            "fg_engine": "mako" if target else "vela",
             "anticheat": ANTICHEAT_MESSAGE.format(blocked) if blocked else "",
-            "cunny": cunny["enabled"], "cunny_resolution": cunny["resolution"], "cunny_ready": self._cunny_ready(),
+            "cunny": cunny["enabled"], "cunny_resolution": cunny["resolution"],
+            "cunny_ready": bool(npu and self._cunny().layer_version()),
             "upscaler": provider if provider != "off" else "cunny" if cunny["enabled"] else "off",
             "upscaler_options": [] if blocked else list(PROVIDERS) if target else ["cunny"],
             "upscaler_inputs": target["inputs"] if target else [],
@@ -482,38 +514,49 @@ class Plugin:
 
     def _fg_enable(self, appid: str, target_fps, non_steam: bool) -> dict:
         with self._selection_lock:
-            return self._enable_mako(appid, target_fps, non_steam)
+            blocked = self._anticheat(appid)
+            if blocked:
+                raise RuntimeError(ANTICHEAT_MESSAGE.format(blocked))
+            if self._opti_target(appid):
+                return self._enable_mako(appid, target_fps, non_steam)
+            return self._enable_vela_fg(appid, target_fps)
 
     def _enable_mako(self, appid: str, target_fps, non_steam: bool) -> dict:
-        blocked = self._anticheat(appid)
-        if blocked:
-            raise RuntimeError(ANTICHEAT_MESSAGE.format(blocked))
         layer = self._layer()
         dll = layer.find_dll(self._steam_library_paths())
         if not dll:
             raise RuntimeError(LOSSLESS_MISSING_MESSAGE)
         self._ensure_mako()
-        previous = self._cunny().disable(appid)   # MAKO needs gamescope's WSI off, CuNNy on: one per game
+        if self._vela_fg().status(appid)["enabled"]:
+            self._vela_fg().set(appid, False)
+        previous = self._cunny().disable(appid)
         entry = layer.enable(appid, target_fps, non_steam, dll)
-        return {"status": "success", "target_fps": entry["target_fps"], "wrapper": WRAPPER_TOKEN,
+        return {"status": "success", "fg_engine": "mako", "target_fps": entry["target_fps"], "wrapper": WRAPPER_TOKEN,
                 "cunny_off": previous is not None, "resolution": (previous or "Default") if previous is not None else None}
 
-    # ----- CuNNy -----
+    def _enable_vela_fg(self, appid: str, target_fps) -> dict:
+        layer, vela = self._layer(), self._vela_fg()
+        layer._wrapper_is_ours()
+        self._vela_npu_setup()
+        self._opti().set(appid, "off")
+        entry = vela.set(appid, True, target_fps)
+        layer.disable(appid)
+        layer.refresh_wrapper()
+        return {"status": "success", "fg_engine": "vela", "target_fps": entry["target_fps"], "wrapper": WRAPPER_TOKEN}
 
-    def _cunny_ready(self) -> bool:
-        return bool(self._cunny().layer_version() and npu_pkg.installed_package(self._home()))
+    # ----- Vela's shared NPU package and Vulkan layers -----
 
-    def _cunny_setup(self, update: bool = False, installed_only: bool = False) -> list[str]:
-        """Installs what CuNNy needs and isn't there (Vela's NPU package and the CuNNy layer from Vela's zip), or with
-        update newer releases of both. Returns what it installed."""
+    def _vela_npu_setup(self, update: bool = False, installed_only: bool = False) -> list[str]:
+        """Install or update both layers from one Vela ZIP and reuse the shared NPU service."""
         done = []
         with self._install_lock:
-            home, cunny = self._home(), self._cunny()
+            home = self._home()
+            layers = (("CuNNy", self._cunny()), ("Vela Frame Generation", self._vela_fg()))
+            versions = [layer.layer_version() for _, layer in layers]
             installed = npu_pkg.installed_package(home)
-            layer_version = cunny.layer_version()
             want_npu = (installed is None and not installed_only) or bool(update and installed and installed["mode"] == "user")
-            want_layer = (not layer_version and not installed_only) or bool(update and layer_version)
-            assets = self._release_assets(VELA_REPO, use_cache=not update) if want_npu or want_layer else []
+            want_layers = (not installed_only and not all(versions)) or bool(update and any(versions))
+            assets = self._release_assets(VELA_REPO, use_cache=not update) if want_npu or want_layers else []
             if want_npu:
                 npu = releases.newest(assets, VELA_NPU_RE)
                 if not npu:
@@ -524,25 +567,30 @@ class Plugin:
                         raise RuntimeError(problem)
                     npu_pkg.install_user_package(home, npu, _download_file, decky.logger)
                     done.append(f"NPU package {npu['version']}")
-            if installed and installed["mode"] == "user" and not done and not npu_pkg.service_active():
+            if installed and installed["mode"] == "user" and not done and not installed_only and not npu_pkg.service_active():
                 npu_pkg.start_service()
-            if want_layer:
+            if want_layers:
                 vela = releases.newest(assets, VELA_ZIP_RE)
                 if not vela:
-                    raise RuntimeError("Vela's latest release has no zip to take the CuNNy layer from.")
-                if not layer_version or releases.is_newer(layer_version, vela["version"]):
+                    raise RuntimeError("Vela's latest release has no ZIP with the NPU layers.")
+                pending = [(label, layer) for (label, layer), version in zip(layers, versions)
+                           if not version or releases.is_newer(version, vela["version"])]
+                if pending:
                     if not vela["sha256"]:
                         raise RuntimeError("GitHub gave no SHA256 for Vela's zip.")
                     with tempfile.TemporaryDirectory(prefix="mako-armada-vela-") as tmp:
                         archive = Path(tmp) / "vela.zip"
-                        decky.logger.info(f"[Mako-Armada] downloading Vela {vela['version']} for the CuNNy layer")
+                        decky.logger.info(f"[Mako-Armada] downloading Vela {vela['version']} for the NPU layers")
                         _download_file(vela["url"], archive)
                         if _file_sha256(archive) != vela["sha256"]:
                             raise RuntimeError("The downloaded Vela zip doesn't match GitHub's SHA256.")
-                        cunny.install_layer(archive, vela["version"])
-                    done.append(f"CuNNy layer from Vela {vela['version']}")
+                        for label, layer in pending:
+                            layer.install_layer(archive, vela["version"])
+                            done.append(f"{label} from Vela {vela['version']}")
             if done:
+                self._cunny().migrate_manifest()
                 self._layer().refresh_wrapper()
+                self._cunny().remove_legacy_manifest()
         return done
 
     def _cunny_enable(self, appid: str, non_steam: bool, screen, previous_resolution: str) -> dict:
@@ -554,7 +602,7 @@ class Plugin:
         if not resolution:
             shown = f" This one is {screen[0]}×{screen[1]}." if screen and len(screen) == 2 else ""
             raise RuntimeError(UNSUPPORTED_SCREEN + shown)
-        installed = self._cunny_setup()
+        installed = self._vela_npu_setup()
         layer, cunny = self._layer(), self._cunny()
         mako_off = layer.status(appid)["enabled"]
         cunny.enable(appid, resolution, previous_resolution, non_steam)
@@ -624,7 +672,10 @@ class Plugin:
                 raise RuntimeError("No compatible upscaler input was found for this game.")
             installed = self._opti_setup(provider)
             opti.set(appid, provider, target)
-            return {"upscaler": provider, "installed": installed, **self._cunny_disable(appid)}
+            vela_off = self._vela_fg().status(appid)["enabled"]
+            if vela_off:
+                self._vela_fg().set(appid, False)
+            return {"upscaler": provider, "installed": installed, "vela_off": vela_off, **self._cunny_disable(appid)}
 
     async def _run(self, what: str, work, *args) -> dict:
         if not HOST_ARM64:
@@ -643,8 +694,11 @@ class Plugin:
 
     async def disable_fg(self, appid) -> dict:
         def work(appid):
-            self._layer().disable(appid)
-            return {"status": "success"}
+            with self._selection_lock:
+                if self._vela_fg().status(appid)["enabled"]:
+                    self._vela_fg().set(appid, False)
+                self._layer().disable(appid)
+                return {"status": "success"}
         return await self._run("disable", work, str(appid))
 
     async def set_cunny(self, appid, enabled: bool, non_steam: bool = False, screen=None,
@@ -664,13 +718,17 @@ class Plugin:
             with self._selection_lock:
                 opti = self._opti()
                 installed = self._opti_setup("off", update=True) if opti.version("vela") or opti.version("xess") else []
-                installed.extend(self._cunny_setup(update=True, installed_only=True))
+                installed.extend(self._vela_npu_setup(update=True, installed_only=True))
                 return {"status": "success", "installed": installed}
         return await self._run("upscaler update", work)
 
     async def set_fg_target_fps(self, appid, target_fps) -> dict:
         def work(appid, target_fps):
-            return {"status": "success", "target_fps": self._layer().set_target_fps(appid, target_fps)["target_fps"]}
+            with self._selection_lock:
+                vela = self._vela_fg()
+                entry = (vela.set(appid, True, target_fps) if vela.status(appid)["enabled"]
+                         else self._layer().set_target_fps(appid, target_fps))
+                return {"status": "success", "target_fps": entry["target_fps"]}
         return await self._run("target FPS", work, str(appid), target_fps)
 
     # ----- panel -----
@@ -769,10 +827,11 @@ class Plugin:
 
         def installed() -> tuple:
             opti = self._opti()
-            return npu_pkg.installed_package(self._home()), self._cunny().layer_version(), opti.version("vela"), opti.version("xess")
+            return (npu_pkg.installed_package(self._home()), self._cunny().layer_version(),
+                    self._vela_fg().layer_version(), opti.version("vela"), opti.version("xess"))
 
         try:
-            ((vela, npu), vela_error), ((xess,), xess_error), (installed_npu, layer, opti, xess_installed) = await asyncio.gather(
+            ((vela, npu), vela_error), ((xess,), xess_error), versions = await asyncio.gather(
                 newest(VELA_REPO, VELA_ZIP_RE, VELA_NPU_RE),
                 newest(XESS_REPO, XESS_ZIP_RE),
                 asyncio.to_thread(installed),
@@ -780,9 +839,11 @@ class Plugin:
         except Exception as error:
             decky.logger.error(f"[Mako-Armada] component update check failed: {error}")
             return {"status": "error", "message": str(error)}
+        installed_npu, layer, fg_layer, opti, xess_installed = versions
         npu_latest = int(npu["version"]) if npu else None
         update = (
-            bool(layer and vela and releases.is_newer(layer, vela["version"]))
+            bool(vela and (layer or fg_layer) and any(releases.is_newer(version, vela["version"])
+                                                     for version in (layer, fg_layer)))
             or bool(installed_npu and installed_npu["mode"] == "user" and npu_latest
                     and npu_latest > installed_npu["package"]))
         return {"status": "success", "components": [
@@ -794,6 +855,7 @@ class Plugin:
                 "npu_installed": installed_npu["package"] if installed_npu else None,
                 "npu_mode": installed_npu["mode"] if installed_npu else None,
                 "layer_installed": layer or None,
+                "fg_installed": fg_layer or None,
                 "opti_installed": opti or None,
                 "update_available": update or bool(opti and vela and releases.is_newer(opti, vela["version"])),
                 "message": vela_error,
@@ -904,17 +966,17 @@ class Plugin:
     # ----- Decky lifecycle -----
 
     def _on_load(self) -> None:
-        self._remove_obsolete_binaries()
-        layer = self._layer()
-        layer.remove_legacy()
-        layer.repair(layer.find_dll(self._steam_library_paths()))
-        # Up to 3.1.x MAKO ran on games with an anti-cheat too.
-        for appid in layer.enabled_apps():
-            blocked = self._anticheat(appid)
-            if blocked:
-                layer.disable(appid)
-                decky.logger.warning(f"[Mako-Armada] MAKO turned off for {appid}: it has {blocked}")
-        layer.refresh_wrapper()
+        with self._selection_lock:
+            self._remove_obsolete_binaries()
+            layer, cunny = self._layer(), self._cunny()
+            cunny.migrate_manifest()
+            layer.remove_legacy()
+            layer.repair(layer.find_dll(self._steam_library_paths()))
+            for appid in set(layer.enabled_apps()) | self._vela_fg().enabled_apps():
+                blocked = bool(self._anticheat(appid))
+                self._reconcile_fg(appid, not blocked and bool(self._opti_target(appid)), blocked)
+            layer.refresh_wrapper()
+            cunny.remove_legacy_manifest()
 
     async def _main(self):
         if HOST_ARM64:
@@ -934,6 +996,7 @@ class Plugin:
         try:
             self._layer().uninstall()
             self._cunny().uninstall()
+            self._vela_fg().uninstall()
             self._opti().uninstall()
             # The NPU package is shared with Vela's plugin: it stays while that one is installed.
             installed = npu_pkg.installed_package(self._home())

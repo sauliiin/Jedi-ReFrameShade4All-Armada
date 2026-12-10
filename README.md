@@ -8,17 +8,17 @@ Formerly *Jedi ReFrameShade4All — Armada*.
 
 - **Armada**, or another ARM64 Linux with Decky Loader. On a Steam Deck or another x86_64 PC the panel says it doesn't run there.
 - **For MAKO: Lossless Scaling, bought and installed from Steam.** Any branch works, the default one included. MAKO reads the frame generation model from its DLL; nothing of Lossless Scaling is bundled.
-- **For CuNNy: Armada 20261206 or newer**, which lets apps use the NPU without root, and a 1920×1080, 1920×1200 or 2560×1440 screen.
+- **For Vela Frame Generation and CuNNy: Armada 20261206 or newer**, which lets apps use the NPU without root. CuNNy also needs a 1920×1080, 1920×1200 or 2560×1440 screen.
 - **For FSR or XeSS:** a compatible Windows game running under Proton and a bubblewrap build with overlay support.
 
 ## Use
 
 1. Open the plugin and **pick a game**.
-2. For frame generation, set the **Target FPS** (60–120) and turn **MAKO** on.
+2. For frame generation, set the **Target FPS** (60–120) and turn on **MAKO** or **Vela Frame Generation**, whichever the panel offers.
 3. Pick an **Upscaler**. Games with a detected compatible DLSS, FSR or XeSS input offer **FSR 4.1 Lite** and **XeSS 3.0**. Other games offer **CuNNy HQ · NPU**.
 4. Start the game.
 
-MAKO can run with FSR or XeSS. Turning on CuNNy switches MAKO off for that game because the two require different Gamescope WSI settings. Games with a detected anti-cheat have both controls locked.
+Games that offer FSR or XeSS use MAKO. Games that offer CuNNy HQ use Vela Frame Generation, with CuNNy on or off. Games with a detected anti-cheat have both controls locked.
 
 ### MAKO
 
@@ -37,7 +37,7 @@ The plugin looks for the game's upscaler DLLs. Some games compile their upscaler
 
 CuNNy HQ is the highest-quality network of Vela's universal NPU upscaler. With it on, Steam's resolution for the game is set to half the screen (960×540 on a 1080p screen, 960×600 on 1200p, 1280×720 on 1440p), and the network upscales each frame 2× to the screen on the NPU, leaving the GPU to the game. Its settings are fixed: no extra sharpening, edge smoothing before and after the network, no temporal pass.
 
-- The first time, the plugin downloads Vela's password-free NPU package (about 86 MB) and the CuNNy layer from Vela's release zip (22 MB), both from [Vela's releases](https://github.com/zrprod9-cmyk/vela/releases), and starts the NPU service. If Vela already installed the NPU package, that one is used.
+- CuNNy and Vela Frame Generation share the same NPU package and download both Vulkan layers from a single [Vela release ZIP](https://github.com/zrprod9-cmyk/vela/releases) on first use. The plugin reuses an installed Vela NPU package and starts the user service as needed.
 - Turning CuNNy off gives the game back the resolution it had, and a running game shows its own frames at once.
 - Vela's NPU package and layer are **Vela's**, under its licenses (GPL-3.0, with Qualcomm's QNN runtime in the package under Qualcomm's). This plugin downloads them on the device and doesn't redistribute them.
 
@@ -72,8 +72,9 @@ GitHub's API allows 60 requests an hour per public IP, shared by the whole netwo
   - `~/.local/share/vulkan/implicit_layer.d/VkLayer_JEDI_MAKO_render.json`: the layer's manifest.
   - `~/.config/jedi-lsfg-vk/mako-arm64.toml`: one MAKO profile per game. MAKO rereads it while the game runs.
   - `~/.config/jedi-lsfg-vk/arm-lsfg.json`: the plugin's own list of games.
-  - `~/.local/lib/mako-armada/libVkLayer_VELA_npusr.so` and `~/.local/share/vulkan/implicit_layer.d/VkLayer_MAKO_ARMADA_cunny.json`: the CuNNy layer and its manifest.
+  - `~/.local/lib/mako-armada/`: the CuNNy and Vela Frame Generation layers and their private manifests. The launch wrapper puts CuNNy above Frame Generation in the Vulkan layer order.
   - `~/.config/jedi-lsfg-vk/cunny.json` and `cunny-live/<appid>.ini`: CuNNy's games, and the switch the layer rereads while a game runs.
+  - `~/.config/jedi-lsfg-vk/vela-fg-live/<appid>.ini`: frame generation switch and target FPS. The loaded layer rereads this file while the game runs.
   - `~/.local/share/mako-armada/optiscaler/`: OptiScaler and XeSS downloads, per-game settings and OptiScaler logs.
   - `~/.local/share/vela/npu/` and `~/.config/systemd/user/vela-npu.service`: Vela's NPU package and its service, in the same place Vela's plugin uses, so the two share one copy.
 
