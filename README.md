@@ -2,22 +2,23 @@
 
 **Frame generation and upscaling for [Armada](https://github.com/armada-os/armada) handhelds (Snapdragon, Adreno GPU), from one Decky panel. [MAKO Renderer](https://github.com/eugeniosegala/MAKO) 4.6.0, built for ARM64, runs [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/)'s frame generation in your games, with a target FPS per game from 60 to 120. CuNNy HQ, from [Vela](https://github.com/zrprod9-cmyk/vela), upscales a game 2× on the NPU from half the screen.**
 
-Formerly *Jedi ReFrameShade4All — Armada*. From 3.0.0, OptiScaler, ReShade and lsfg-vk are gone.
+Formerly *Jedi ReFrameShade4All — Armada*.
 
 ## What you need
 
 - **Armada**, or another ARM64 Linux with Decky Loader. On a Steam Deck or another x86_64 PC the panel says it doesn't run there.
 - **For MAKO: Lossless Scaling, bought and installed from Steam.** Any branch works, the default one included. MAKO reads the frame generation model from its DLL; nothing of Lossless Scaling is bundled.
 - **For CuNNy: Armada 20261206 or newer**, which lets apps use the NPU without root, and a 1920×1080, 1920×1200 or 2560×1440 screen.
+- **For FSR or XeSS:** a compatible Windows game running under Proton and a bubblewrap build with overlay support.
 
 ## Use
 
 1. Open the plugin and **pick a game**.
 2. For frame generation, set the **Target FPS** (60–120) and turn **MAKO** on.
-3. For upscaling, set **Upscaler** to **CuNNy HQ · NPU**.
+3. Pick an **Upscaler**. Games with a detected compatible DLSS, FSR or XeSS input offer **FSR 4.1 Lite** and **XeSS 3.0**. Other games offer **CuNNy HQ · NPU**.
 4. Start the game.
 
-A game runs MAKO or CuNNy, not both: MAKO needs gamescope's WSI layer off and CuNNy needs it on, so turning one on turns the other off for that game. Games with an anti-cheat (Easy Anti-Cheat, BattlEye and others) get neither: their controls are locked, because an anti-cheat can take the layer for a cheat and ban the account.
+MAKO can run with FSR or XeSS. Turning on CuNNy switches MAKO off for that game because the two require different Gamescope WSI settings. Games with a detected anti-cheat have both controls locked.
 
 ### MAKO
 
@@ -25,6 +26,12 @@ MAKO's Fractional Adaptive mode fills the gap between the game's own frame rate 
 
 - Frame generation needs a steady base: cap the game's frame rate or turn VSync on if it doesn't show up.
 - If MAKO can't start frame generation in a game, it keeps the game's own frames and **the game still runs**.
+
+### FSR and XeSS
+
+FSR 4.1 Lite uses Vela's **FSR 4 Fast** mode on the GPU. XeSS uses Intel's **XeSS 3.0** runtime with Vela's OptiScaler fork. Select the compatible upscaler listed in the panel in the game's graphics menu. Set quality or performance in the game and restart it after switching providers in the plugin.
+
+The plugin looks for the game's upscaler DLLs. Some games compile their upscaler into the executable and show CuNNy as a result. FSR and XeSS use a private bubblewrap overlay at launch to load OptiScaler. If the mount fails, the game starts with its usual files.
 
 ### CuNNy
 
@@ -50,14 +57,14 @@ Games that had frame generation on keep it, all on MAKO, at a 60 FPS target. The
 
 **The Updates section** checks this repository's releases and installs a newer plugin with one press. It also shows the upscalers' parts, installed and newest:
 
-- **CuNNy** (the layer from [Vela](https://github.com/zrprod9-cmyk/vela)'s zip) and **Vela's NPU package**. When either has a newer release, **Update CuNNy** installs both. An NPU package that Vela installed as a system extension (with sudo) is updated from Vela.
-- **[Intel XeSS SDK](https://github.com/intel/xess)**, for XeSS 3.0 in a later release. FSR 4.1 Lite, also from Vela, comes later too.
+- **CuNNy**, **Vela OptiScaler** and **Vela's NPU package** from [Vela](https://github.com/zrprod9-cmyk/vela). An NPU package installed as a system extension is updated from Vela.
+- **[Intel XeSS SDK](https://github.com/intel/xess)**, for XeSS 3.0. **Update upscalers** updates installed components when a new version is available.
 
 GitHub's API allows 60 requests an hour per public IP, shared by the whole network. When it refuses, the check reads the same facts from github.com's release pages. A check answers within 40 seconds; one that takes longer says so.
 
 ## How it works
 
-- **Launch options.** Turning MAKO or CuNNy on puts `~/.jedi-lsfg` right before `%command%`, or before Armada's `/usr/libexec/armada/armada-game-launch` when the game has it. Frame generation on Armada came up only in that order ([armada#509](https://github.com/armada-os/armada/issues/509)). Turning both off takes it out and leaves the rest alone.
+- **Launch options.** Turning MAKO or an upscaler on puts `~/.jedi-lsfg` right before `%command%`, or before Armada's `/usr/libexec/armada/armada-game-launch` when the game has it. Frame generation on Armada came up only in that order ([armada#509](https://github.com/armada-os/armada/issues/509)). Turning both controls off removes the wrapper.
 - **The wrapper** (`~/.jedi-lsfg`) turns MAKO's layer on for the games enabled in the panel: `ENABLE_MAKO=1`, `MAKO_CONFIG`, `MAKO_PROFILE=jedi-<appid>`. It also turns gamescope's WSI layer off, which otherwise takes the frames past the frame generation layer in Game Mode, and turns other lsfg-vk layers off. For a CuNNy game it exports what Vela's own plugin sets: `VELA_NPUSR=1`, `VELA_NPUSR_MODEL=cunny_hq`, the resolution, the fixed settings, the live file and gamescope's WSI on. Other games pass straight through.
 - **Anti-cheat.** A game counts as having one when its folder has the files of a known anti-cheat, or when it is on a short list of games whose anti-cheat lives elsewhere. MAKO is turned off at load for games that had it on before 3.2.0.
 - **Files.**
@@ -67,6 +74,7 @@ GitHub's API allows 60 requests an hour per public IP, shared by the whole netwo
   - `~/.config/jedi-lsfg-vk/arm-lsfg.json`: the plugin's own list of games.
   - `~/.local/lib/mako-armada/libVkLayer_VELA_npusr.so` and `~/.local/share/vulkan/implicit_layer.d/VkLayer_MAKO_ARMADA_cunny.json`: the CuNNy layer and its manifest.
   - `~/.config/jedi-lsfg-vk/cunny.json` and `cunny-live/<appid>.ini`: CuNNy's games, and the switch the layer rereads while a game runs.
+  - `~/.local/share/mako-armada/optiscaler/`: OptiScaler and XeSS downloads, per-game settings and OptiScaler logs.
   - `~/.local/share/vela/npu/` and `~/.config/systemd/user/vela-npu.service`: Vela's NPU package and its service, in the same place Vela's plugin uses, so the two share one copy.
 
   Every file is written under a temporary name and then renamed into place, so a running game never reads a half-written file.
@@ -98,6 +106,8 @@ The published libraries were built this way, and `package.json` pins their SHA-2
 main.py                            Decky backend: host detection, games, MAKO's and CuNNy's files, update check and plugin update
 defaults/py_modules/mako_layer.py  wrapper, MAKO config and layer manifest, per-game state
 defaults/py_modules/cunny.py       the CuNNy layer from Vela's zip, its per-game state and its lines in the wrapper
+defaults/py_modules/optiscaler.py  upscaler detection, asset installation and per-game selection
+defaults/py_modules/opti_launch.py private overlay and OptiScaler configuration for the game launch
 defaults/py_modules/npu_pkg.py     Vela's NPU package: which one is installed, and the password-free install and service
 defaults/py_modules/anticheat.py   whether a game has an anti-cheat
 defaults/py_modules/releases.py    the newest GitHub release of a repository, from the API or github.com's pages
@@ -113,6 +123,7 @@ tools/mako-arm64/                  the MAKO and vkd3d-shader ARM64 build, with t
 - Both are built unmodified. Their source archives and licenses are on the `mako-render-4.6.0-arm64` release and in `tools/mako-arm64/licenses/`.
 - **[Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/)**, by its developers. The frame generation model is read from your own install and isn't redistributed.
 - **[Vela](https://github.com/zrprod9-cmyk/vela)** by zrpro (GPL-3.0): the CuNNy layer and the NPU package, downloaded on the device from Vela's releases. The package carries Qualcomm's QNN runtime, under Qualcomm's license. CuNNy's networks come from [funnyplanter's CuNNy](https://github.com/funnyplanter/CuNNy) (LGPL-3.0).
+- **[OptiScaler](https://github.com/optiscaler/OptiScaler)** (GPL-3.0), via Vela's fork, and **[Intel XeSS](https://github.com/intel/xess)**, downloaded from their respective releases on the device.
 - **[Armada](https://github.com/armada-os/armada)**, whose launch wrapper and Proton ARM64 this plugin works with.
 - **[decky-lsfg-vk](https://github.com/xXJSONDeruloXx/decky-lsfg-vk)** by Kurt Himebauch, the start of the launch-wrapper approach, and the [Decky plugin template](https://github.com/SteamDeckHomebrew/decky-plugin-template).
 

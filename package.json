@@ -1,6 +1,6 @@
 {
   "name": "mako-armada-decky",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "description": "MAKO frame generation for Decky on Armada (ARM64): MAKO Renderer 4.6.0 built for ARM64 runs Lossless Scaling's frame generation, with a target FPS per game (60-120).",
   "type": "module",
   "repository": {

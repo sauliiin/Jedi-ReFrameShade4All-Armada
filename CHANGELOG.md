@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.0
+
+- Added FSR 4.1 Lite (Vela's FSR 4 Fast mode) and XeSS 3.0 for games with a detected compatible upscaler. CuNNy HQ appears when those options are unavailable.
+- MAKO can run alongside FSR or XeSS. Each can be toggled separately.
+- Added installed versions and updates for Vela OptiScaler and Intel's XeSS SDK. The plugin downloads these components on first use.
+
 ## 3.2.0
 
 ### Added

@@ -9,7 +9,7 @@ presenting the game's own frames and the game runs on.
 
 The launch option is `~/.jedi-lsfg` before `%command%` (on Armada right before its armada-game-launch). For a game
 turned on, that wrapper exports ENABLE_MAKO, MAKO_CONFIG and MAKO_PROFILE=jedi-<appid>, and turns gamescope's WSI
-layer and other lsfg-vk layers off; it runs CuNNy (cunny.py) for the games that have it instead. MAKO rereads its
+layer and other lsfg-vk layers off. It also dispatches the selected upscaler. MAKO rereads its
 config while the game runs (an unreadable one keeps the last), so a new target FPS reaches a running game. Every file
 is written to a temporary name and renamed into place, so a running game never reads half a file or a half-copied
 library.
@@ -122,8 +122,8 @@ class MakoLayer:
         self.lib_path = self.lib_dir / LIB_FILENAME
         self.vkd3d_path = self.lib_dir / VKD3D_SHADER_FILENAME
         self._lock = threading.RLock()
-        # Other games ~/.jedi-lsfg runs, with their lines ({appid: [shell lines]}): CuNNy's (cunny.Cunny.wrapper_games).
-        self.other_games: Optional[Callable[[], Dict[str, list]]] = None
+        self.cunny_games: Optional[Callable[[], Dict[str, list]]] = None
+        self.optiscaler_games: Optional[Callable[[], Dict[str, list]]] = None
 
     # ----- values -----
 
@@ -252,10 +252,11 @@ class MakoLayer:
     def _render_wrapper(self, state: Dict[str, Any]) -> str:
         # Without Lossless Scaling there is no model to run: no game is matched for MAKO, so none loads the layer.
         mako = sorted(state["apps"], key=int) if state["dll"] else []
-        others = self.other_games() if self.other_games else {}
-        others = {appid: lines for appid, lines in others.items() if appid not in mako}
+        optiscaler = self.optiscaler_games() if self.optiscaler_games else {}
+        cunny = {appid: lines for appid, lines in (self.cunny_games() if self.cunny_games else {}).items()
+                 if appid not in mako and appid not in optiscaler}
         lines = ["#!/bin/sh", WRAPPER_MARKER,
-                 "# MAKO frame generation and CuNNy for the games Mako-Armada turned them on for."]
+                 "# MAKO frame generation and upscaling for the selected games."]
         if state["apps"] and not state["dll"]:
             lines.append("# MAKO is off: Lossless Scaling isn't installed.")
         lines.extend([
@@ -264,14 +265,14 @@ class MakoLayer:
             'for candidate in "${SteamAppId-}" "${SteamGameId-}" "${STEAM_COMPAT_APP_ID-}" "${UMU_STEAM_GAME_ID-}"; do',
             '  case "$candidate" in',
         ])
-        for appid in sorted([*mako, *others], key=int):
+        for appid in sorted(set(mako) | cunny.keys() | optiscaler.keys(), key=int):
             lines.append(f"    {'|'.join(self._game_ids(appid))}) appid={appid} ;;")
         lines.extend([
             "  esac",
             '  if [ -n "$appid" ]; then break; fi',
             "done",
         ])
-        if mako or others:
+        if mako or cunny:
             lines.append('case "$appid" in')
         if mako:
             lines.extend([
@@ -292,11 +293,18 @@ class MakoLayer:
             for name in COMPETING_DISABLE_ENVS:
                 lines.append(f"    {name}=1; export {name}")
             lines.append("    ;;")
-        for appid in sorted(others, key=int):
+        for appid in sorted(cunny, key=int):
             lines.append(f"  {appid})")
-            lines.extend(f"    {line}" for line in others[appid])
+            lines.extend(f"    {line}" for line in cunny[appid])
             lines.append("    ;;")
-        if mako or others:
+        if mako or cunny:
+            lines.append("esac")
+        if optiscaler:
+            lines.append('case "$appid" in')
+            for appid, launch in sorted(optiscaler.items(), key=lambda item: int(item[0])):
+                lines.append(f"  {appid})")
+                lines.extend(f"    {line}" for line in launch)
+                lines.append("    ;;")
             lines.append("esac")
         lines.extend(['exec "$@"', ""])
         return "\n".join(lines)
@@ -345,10 +353,11 @@ class MakoLayer:
             return sorted(self._read_state()["apps"], key=int)
 
     def refresh_wrapper(self) -> None:
-        """Rewrites ~/.jedi-lsfg after other_games changed (a running game keeps the one it started with)."""
+        """Rewrites ~/.jedi-lsfg after the upscaler selection changes."""
         with self._lock:
             state = self._read_state()
-            if state["apps"] or self.wrapper_path.exists() or (self.other_games and self.other_games()):
+            if (state["apps"] or self.wrapper_path.exists() or (self.cunny_games and self.cunny_games())
+                    or (self.optiscaler_games and self.optiscaler_games())):
                 self._write_all(state)
 
     def installed(self) -> bool:
