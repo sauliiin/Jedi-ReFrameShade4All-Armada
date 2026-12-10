@@ -1,7 +1,7 @@
-// Mako-Armada's panel. Hand-written (this file is the frontend's source); React and Decky's UI come from the loader.
+// Jedi-Armada's panel. React and Decky's UI come from the loader.
 // @ts-ignore
 
-const PLUGIN_TITLE = "Mako-Armada";
+const PLUGIN_TITLE = "Jedi-Armada";
 // Decky imports this file from /plugins/<plugin.json's name>/dist/index.js, and calls go to the plugin by that name.
 // Read from there, so the panel works whatever name the installed plugin.json has: Plugin Update can't replace it.
 const PLUGIN_NAME = (() => {
@@ -49,7 +49,7 @@ const updateUpscalers = callable("update_upscalers");
 // means the backend isn't running, and the panel says so instead of waiting for good.
 const HOST_WAIT_MS = 30000;
 const CHECK_WAIT_MS = 60000;
-const NO_BACKEND = "Mako-Armada's backend isn't answering. Restart Decky; if that doesn't help, reinstall the plugin from Decky's settings.";
+const NO_BACKEND = `${PLUGIN_TITLE}'s backend isn't answering. Restart Decky. If needed, reinstall the plugin from Decky's settings.`;
 
 // The call's answer, or {status: "error", message} when it fails or doesn't answer within `ms`. Never rejects.
 function answerWithin(promise, ms, where) {
@@ -233,31 +233,34 @@ function TextRow({ children, color, size = "0.85em" }) {
 
 // ----- frame generation -----
 
-const FSR_PREVIEW_LABELS = {
+const FSR_DX12_LABELS = {
+    int8402c: "FSR 4.0.2c INT8",
+    cyboman412: "Cyboman FSR 4.1.2 Lite Lossy",
+    helixfsr4: "HelixSR HLX FSR 4",
     amd412lite: "AMD FSR 4.1.2 Lite · Test",
     amd412full: "AMD FSR 4.1.2 INT8 · Test",
     amd412rdna2: "AMD FSR 4.1.2 RDNA2 INT8 · Test",
     valve411: "Valve FSR 4.1.1 INT8 · Test",
-    int8402c: "FSR 4.0.2c INT8 · Test",
-    cyboman412: "Cyboman FSR 4.1.2 Lite Lossy · Test",
-    helixfsr4: "HelixSR HLX FSR 4 · Test",
 };
-const UPSCALER_LABEL = { off: "Off", cunny: "CuNNy HQ · NPU", fsr4lite: "FSR 4.1 Lite", xess: "XeSS 3.0", ...FSR_PREVIEW_LABELS };
+const UPSCALER_LABEL = {
+    off: "Off", cunny: "CuNNy HQ · NPU", fsr4lite: "FSR 4.1 Lite", xess: "XeSS 3.0",
+    xess202: "XeSS 2.0.2.53 · Test", ...FSR_DX12_LABELS,
+};
 function upscalerNote(fg) {
     if (fg.anticheat)
         return h("span", { style: { color: COLORS.warn } }, fg.anticheat);
+    if (fg.cunny)
+        return `Renders at ${fg.cunny_resolution || "half the screen"}, upscaled 2× on the NPU.`;
     if (fg.upscaler_attempt)
-        return "FSR 4 test in progress or interrupted. If the game is closed, select Off, then reselect the test to retry.";
-    if (FSR_PREVIEW_LABELS[fg.upscaler])
+        return "Upscaler launch active or interrupted. If the game is closed, select Off, then reselect the upscaler to retry.";
+    if (FSR_DX12_LABELS[fg.upscaler])
         return "Select FSR 3.1 in the game’s graphics settings. Restart the game to apply.";
     if (fg.upscaler_inputs.length) {
         const input = fg.upscaler_inputs.join(" or ");
         return fg.upscaler === "off"
-            ? "FSR 4.1 Lite uses Vela’s FSR 4 Fast mode. MAKO can run with either option."
+            ? "Choose an upscaler and restart the game."
             : `Select ${input} in the game’s graphics settings. Restart the game to apply changes.`;
     }
-    if (fg.cunny)
-        return `Renders at ${fg.cunny_resolution || "half the screen"}, upscaled 2× on the NPU.`;
     return `CuNNy HQ upscales from half the screen.${fg.cunny_ready ? "" : " First use downloads Vela's NPU package and layers."}`;
 }
 function FrameGenSection() {
@@ -290,7 +293,7 @@ function FrameGenSection() {
     // On only while the backend has the game and ~/.jedi-lsfg is in its launch options.
     const load = async (id) => {
         try {
-            const [r, current] = await Promise.all([getFgStatus(id), getLaunchOptions(parseInt(id, 10)).catch(() => "")]);
+            let [r, current] = await Promise.all([getFgStatus(id), getLaunchOptions(parseInt(id, 10)).catch(() => "")]);
             if (picked.current !== id)
                 return;
             if (r.status !== "success") {
@@ -298,7 +301,6 @@ function FrameGenSection() {
                 return;
             }
             const wrapped = hasWrapper(current);
-            const on = r.enabled && wrapped;
             const options = r.upscaler_options || ["cunny"];
             let selected = r.upscaler || (r.cunny ? "cunny" : "off");
             if (selected !== "off" && !options.includes(selected)) {
@@ -310,12 +312,14 @@ function FrameGenSection() {
                 }
                 if (cleared.resolution)
                     await setResolution(parseInt(id, 10), cleared.resolution);
-                if (wrapped && !on)
+                r = cleared.game;
+                if (wrapped && !r.enabled)
                     SteamClient.Apps.SetAppLaunchOptions(parseInt(id, 10), withWrapper(current, false));
                 selected = "off";
             }
             if (picked.current !== id)
                 return;
+            const on = r.enabled && wrapped;
             // 2.1.x put ~/.jedi-lsfg after Armada's wrapper; it goes in front, where frame generation comes up.
             if (on || (wrapped && selected !== "off")) {
                 const fixed = withWrapper(current, true);
@@ -364,11 +368,8 @@ function FrameGenSection() {
                 return;
             }
             SteamClient.Apps.SetAppLaunchOptions(id, withWrapper(current, true));
-            if (r.cunny_off)
-                await setResolution(id, r.resolution);
             setFg({ ...fg, installed: true, enabled: true, problem: "", fg_engine: r.fg_engine || fg.fg_engine,
-                cunny: fg.cunny && !r.cunny_off, cunny_resolution: r.cunny_off ? "" : fg.cunny_resolution,
-                upscaler: r.cunny_off ? "off" : fg.upscaler, cunny_ready: fg.cunny_ready || r.fg_engine === "vela" });
+                cunny_ready: fg.cunny_ready || r.fg_engine === "vela" });
             setFps(r.target_fps);
             say.ok(`${r.fg_engine === "vela" ? "Vela Frame Generation" : "MAKO"} on, ${r.target_fps} FPS target.`);
         }
@@ -388,30 +389,31 @@ function FrameGenSection() {
             setBusy(true);
             const current = await getLaunchOptions(id);
             const cunny = choice === "cunny";
-            const preview = !!FSR_PREVIEW_LABELS[choice];
+            const fsrDx12 = !!FSR_DX12_LABELS[choice];
             if (cunny && !fg.cunny_ready)
                 say.progress("Preparing Vela's NPU package and layers…");
-            else if (preview)
-                say.progress(`Preparing ${FSR_PREVIEW_LABELS[choice]}…`);
+            else if (fsrDx12)
+                say.progress(`Preparing ${FSR_DX12_LABELS[choice]}…`);
             else if ((choice === "xess" && (!fg.xess_ready || !fg.opti_ready)) || (choice === "fsr4lite" && !fg.opti_ready))
                 say.progress(`Downloading components for ${UPSCALER_LABEL[choice]}…`);
+            else if (choice === "xess202" && (!fg.xess_test_ready || !fg.opti_ready))
+                say.progress("Preparing XeSS 2.0.2.53…");
             const nonSteam = !!games.find((g) => g.appid === appid)?.non_steam;
             const r = await setGameUpscaler(appid, choice, nonSteam, cunny ? screenSize() : null, cunny ? await getResolution(id) : "");
             if (r.status !== "success") {
                 say.fail(r.message || "Could not set this game's upscaler.");
                 return;
             }
-            const fgEnabled = fg.enabled && !r.mako_off && !r.vela_off;
-            SteamClient.Apps.SetAppLaunchOptions(id, withWrapper(current, choice !== "off" || fgEnabled));
+            SteamClient.Apps.SetAppLaunchOptions(id, withWrapper(current, choice !== "off" || r.game.enabled));
             if (r.resolution)
                 await setResolution(id, r.resolution);
-            setFg({ ...fg, enabled: fgEnabled, upscaler: choice, cunny, upscaler_attempt: false,
-                cunny_resolution: cunny ? r.resolution : "", cunny_ready: fg.cunny_ready || cunny,
-                opti_ready: fg.opti_ready || preview || choice === "fsr4lite" || choice === "xess", xess_ready: fg.xess_ready || choice === "xess" });
+            setFg(r.game);
+            if (fg.enabled || r.game.enabled)
+                setFps(r.game.target_fps);
             if (cunny)
-                say.ok(`CuNNy on at ${r.resolution}, upscaled 2× on the NPU.`);
+                say.ok(`CuNNy on at ${r.resolution}. Restart the game to apply.`);
             else if (choice === "off")
-                say.ok(fg.cunny ? "CuNNy off." : "Upscaler off. Restart the game to apply.");
+                say.ok("Upscaler off. Restart the game to apply.");
             else
                 say.ok(`${UPSCALER_LABEL[choice]} selected. Restart the game to apply.`);
         }
@@ -443,7 +445,7 @@ function FrameGenSection() {
         appid && fg && h(DFL.PanelSectionRow, null,
             h(DFL.ToggleField, { label: vela ? "Vela Frame Generation" : "MAKO", description: fg.anticheat || fg.problem
                     ? h("span", { style: { color: COLORS.warn } }, fg.anticheat || fg.problem)
-                    : vela ? "NPU frame generation with or without CuNNy. The layer loads when the game starts."
+                    : vela ? "NPU frame generation for CuNNy. The layer loads when the game starts."
                         : "Lossless Scaling frame generation via MAKO 4.6.0, up to 4× to reach the target FPS.",
                 checked: fg.enabled, disabled: busy || (!!fg.anticheat && !fg.enabled), onChange: (v) => void toggle(v) })),
         appid && fg && h(DFL.PanelSectionRow, null,
@@ -611,7 +613,7 @@ function MainContent() {
             ? h(DFL.PanelSection, null, h(TextRow, null, "Loading…"))
             : host.arm64
                 ? h(FrameGenSection, null)
-                : h(DFL.PanelSection, null, h(TextRow, { color: COLORS.warn }, host.message || "Mako-Armada runs on Armada and other ARM64 systems only.")),
+                : h(DFL.PanelSection, null, h(TextRow, { color: COLORS.warn }, host.message || `${PLUGIN_TITLE} runs on Armada and other ARM64 systems only.`)),
         h(PluginUpdateSection, null));
 }
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.6.0
+
+- Renamed the Decky plugin to Jedi-Armada.
+- CuNNy HQ is available alongside FSR and XeSS. Selecting CuNNy routes frame generation to Vela. Other selections use MAKO.
+- FSR 4.0.2c INT8, Cyboman FSR 4.1.2 Lite Lossy and HelixSR HLX FSR 4 are regular options with on-screen diagnostics off.
+- Added XeSS 2.0.2.53 from Intel's SDK 2.1.0 as a test option. An interrupted launch skips that runtime on the next start.
+
 ## 3.5.0
 
 - Added seven DirectX 12 FSR 4 test options for games with a detected FSR 3.1 input. The selected runtime is downloaded on first use.

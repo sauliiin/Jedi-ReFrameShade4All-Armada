@@ -29,6 +29,7 @@ class Preview:
     pack: str
     model: int | None = None
     support: int | None = None
+    diagnostics: bool = True
 
     @property
     def driver(self) -> bool:
@@ -36,13 +37,13 @@ class Preview:
 
 
 PREVIEWS = {
+    "int8402c": Preview("int8402c", diagnostics=False),
+    "cyboman412": Preview("cyboman412", diagnostics=False),
+    "helixfsr4": Preview("helixfsr4", diagnostics=False),
     "amd412lite": Preview("amd412", model=3, support=4),
     "amd412full": Preview("amd412", model=1, support=2),
     "amd412rdna2": Preview("amd412", model=2, support=3),
     "valve411": Preview("valve411", model=1, support=2),
-    "int8402c": Preview("int8402c"),
-    "cyboman412": Preview("cyboman412"),
-    "helixfsr4": Preview("helixfsr4"),
 }
 
 RELEASES = "https://github.com"

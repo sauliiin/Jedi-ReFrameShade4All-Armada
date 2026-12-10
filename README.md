@@ -1,8 +1,8 @@
-# Mako-Armada
+# Jedi-Armada
 
 **Frame generation and upscaling for [Armada](https://github.com/armada-os/armada) handhelds (Snapdragon, Adreno GPU), from one Decky panel. [MAKO Renderer](https://github.com/eugeniosegala/MAKO) 4.6.0, built for ARM64, runs [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/)'s frame generation in your games, with a target FPS per game from 60 to 120. CuNNy HQ, from [Vela](https://github.com/zrprod9-cmyk/vela), upscales a game 2× on the NPU from half the screen.**
 
-Formerly *Jedi ReFrameShade4All — Armada*.
+Formerly *Mako-Armada* and *Jedi ReFrameShade4All — Armada*.
 
 ## What you need
 
@@ -14,11 +14,11 @@ Formerly *Jedi ReFrameShade4All — Armada*.
 ## Use
 
 1. Open the plugin and **pick a game**.
-2. For frame generation, set the **Target FPS** (60–120) and turn on **MAKO** or **Vela Frame Generation**, whichever the panel offers.
-3. Pick an **Upscaler**. Games with a detected compatible DLSS, FSR or XeSS input offer **FSR 4.1 Lite** and **XeSS 3.0**. Other games offer **CuNNy HQ · NPU**.
+2. Pick an **Upscaler**. **CuNNy HQ · NPU** is available alongside any FSR or XeSS options detected for the game.
+3. For frame generation, set the **Target FPS** (60–120) and turn on the engine shown in the panel.
 4. Start the game.
 
-Games that offer FSR or XeSS use MAKO. Games that offer CuNNy HQ use Vela Frame Generation, with CuNNy on or off. Games with a detected anti-cheat have both controls locked.
+Selecting CuNNy uses Vela Frame Generation. Other upscaler selections, including **Off**, use MAKO. Changing engines keeps frame generation on when the receiving engine is already installed and has what it needs. Restart the game to load the selected engine. Games with a detected anti-cheat have both controls locked.
 
 ### MAKO
 
@@ -29,15 +29,17 @@ MAKO's Fractional Adaptive mode fills the gap between the game's own frame rate 
 
 ### FSR and XeSS
 
-FSR 4.1 Lite uses Vela's **FSR 4 Fast** mode on the GPU. XeSS uses Intel's **XeSS 3.0** runtime with Vela's OptiScaler fork. Select the compatible upscaler listed in the panel in the game's graphics menu. Set quality or performance in the game and restart it after switching providers in the plugin.
+FSR 4.1 Lite uses Vela's **FSR 4 Fast** mode on the GPU. The **XeSS 3.0** option uses the Super Resolution DLL from Intel's XeSS 3.0 SDK with Vela's OptiScaler fork. Select the compatible upscaler listed in the panel in the game's graphics menu. Set quality or performance in the game and restart it after switching providers in the plugin.
+
+**XeSS 2.0.2.53 · Test** downloads the older Super Resolution DLL from Intel's XeSS SDK 2.1.0 on first use. In **Silent Hill f**, select **FSR 3.1** in the game, choose the XeSS test option in the plugin, and restart the game. If the test crashes or the device restarts, the following launch skips the test runtime. Select **Off**, then reselect it to retry.
 
 The plugin looks for the game's upscaler DLLs. Some games compile their upscaler into the executable and show CuNNy as a result. FSR and XeSS use a private bubblewrap overlay at launch to load OptiScaler. If the mount fails, the game starts with its usual files.
 
-### FSR 4 preview
+### FSR 4 for DirectX 12
 
-Version **3.5.0** adds seven test options for games with a detected DirectX 12 FSR 3.1 input. The options are AMD FSR 4.1.2 Lite, AMD FSR 4.1.2 INT8, AMD FSR 4.1.2 RDNA2 INT8, Valve FSR 4.1.1 INT8, FSR 4.0.2c INT8, Cyboman FSR 4.1.2 Lite Lossy, and HelixSR HLX FSR 4. The plugin downloads the selected runtime on first use. The AMD and Valve options need `7z`, `7zz`, `7za`, or `bsdtar` to open the FidelityFX SDK archive.
+Games with a detected DirectX 12 FSR 3.1 input also offer **FSR 4.0.2c INT8**, **Cyboman FSR 4.1.2 Lite Lossy**, and **HelixSR HLX FSR 4**. The AMD FSR 4.1.2 models and Valve FSR 4.1.1 INT8 are marked **Test** and still show diagnostic overlays. Those options need `7z`, `7zz`, `7za`, or `bsdtar` to open the FidelityFX SDK archive. The plugin downloads the selected runtime on first use.
 
-In **Silent Hill f**, select **FSR 3.1** in the game's graphics menu. Select one **Test** option in the plugin and restart the game to try that runtime. Check the OptiScaler overlay for the active upscaler. Rendering on Armada and a fix for the flicker are still unverified. If a test launch crashes or the device restarts, the following launch skips the test runtime. Select **Off**, then reselect a test option to retry.
+In **Silent Hill f**, select **FSR 3.1** in the game's graphics menu, choose an FSR 4 option in the plugin and restart the game. If a launch crashes or the device restarts, the following launch skips the selected runtime. Select **Off**, then reselect the FSR 4 option to retry.
 
 ### CuNNy
 
@@ -52,6 +54,8 @@ CuNNy HQ is the highest-quality network of Vela's universal NPU upscaler. With i
 ## Install and update
 
 **New install:** Decky → Settings → Developer → **Install Plugin from URL**, with the zip of the [latest release](https://github.com/sauliiin/Jedi-ReFrameShade4All-Armada/releases/latest). Later releases install from the panel's **Updates** section.
+
+**From Mako-Armada:** Use **Check for updates** to get the features and the new panel title. To show the new name in Decky's plugin list, install the ZIP named `Jedi-Armada-3.6.0-decky.zip` through Decky's **Install Plugin from URL**. Restart Decky if its plugin list still shows the old name.
 
 **From Jedi ReFrameShade4All — Armada 2.x:**
 

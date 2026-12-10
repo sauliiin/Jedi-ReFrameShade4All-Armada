@@ -28,10 +28,12 @@ import optiscaler  # noqa: E402
 import releases  # noqa: E402
 from cunny import UNSUPPORTED_SCREEN, Cunny, resolution_for  # noqa: E402
 from mako_layer import MakoLayer, TARGET_FPS_MIN, WRAPPER_TOKEN  # noqa: E402
-from opti_launch import PROVIDERS, prefer_fsr_input  # noqa: E402
+from opti_launch import (  # noqa: E402
+    BASE_PROVIDERS, PROVIDERS, TRIAL_PROVIDERS, XESS_TEST, attempt_marker, prefer_fsr_input,
+)
 from vela_framegen import VelaFrameGen  # noqa: E402
 
-PLUGIN_NAME = "Mako-Armada"
+PLUGIN_NAME = "Jedi-Armada"
 
 # Armada (github.com/armada-os/armada) runs Windows games with Proton ARM64 (Wine ARM64EC + FEX) on Turnip.
 ARMADA_MARKERS = (
@@ -72,7 +74,7 @@ HOST_ARCH = "aarch64" if HOST_ARM64 else "x86_64"
 MAKO_LIB_NAME = "libmako-render-4.6.0-arm64.so"
 VKD3D_LIB_NAME = "libvkd3d-shader-1.19-arm64.so.1"
 
-NOT_ARM64_MESSAGE = "Mako-Armada runs on Armada and other ARM64 systems only."
+NOT_ARM64_MESSAGE = f"{PLUGIN_NAME} runs on Armada and other ARM64 systems only."
 LOSSLESS_MISSING_MESSAGE = (
     "Lossless Scaling not found: install it from Steam (paid). MAKO reads its frame generation model from it."
 )
@@ -87,6 +89,11 @@ VELA_REPO = "zrprod9-cmyk/vela"
 VELA_ZIP_RE = re.compile(r"^vela-(\d+(?:\.\d+)+)\.zip$")
 VELA_NPU_RE = re.compile(r"^vela-npu-user-(\d+)\.tar\.zst$")
 XESS_REPO = "intel/xess"
+XESS_TEST_ASSET = {
+    "version": "2.1.0",
+    "url": "https://github.com/intel/xess/releases/download/v2.1.0/XeSS_SDK_2.1.0.zip",
+    "sha256": "dbcd513934c8b9b4aa7ae6897c57ce16110ca4dcb229fe6f45a9b6d4dac18253",
+}
 XESS_ZIP_RE = re.compile(r"^XeSS_SDK_(3\.0(?:\.\d+)?)\.zip$")
 RELEASES_CACHE_SECONDS = 600
 # An update check reads up to three small pages per repository. Each gets CHECK_TIMEOUT, and a whole check answers
@@ -467,41 +474,55 @@ class Plugin:
 
     # ----- frame generation -----
 
-    def _reconcile_fg(self, appid: str, use_mako: bool, blocked: bool) -> None:
+    def _reconcile_fg(self, appid: str, blocked: bool, non_steam: bool = False) -> None:
         layer, vela = self._layer(), self._vela_fg()
         mako_state, vela_state = layer.status(appid), vela.status(appid)
-        if vela_state["enabled"] and (blocked or use_mako):
+        if blocked:
+            if vela_state["enabled"]:
+                vela.set(appid, False)
+            if mako_state["enabled"]:
+                layer.disable(appid)
+            elif vela_state["enabled"]:
+                layer.refresh_wrapper()
+        elif self._cunny().status(appid)["enabled"]:
+            if mako_state["enabled"]:
+                if not vela_state["enabled"] and vela.layer_version():
+                    vela.set(appid, True, mako_state["target_fps"])
+                layer.disable(appid)
+        elif vela_state["enabled"]:
+            if not mako_state["enabled"] and layer.installed():
+                dll = layer.find_dll(self._steam_library_paths())
+                if dll:
+                    layer.enable(appid, vela_state["target_fps"], non_steam, dll)
             vela.set(appid, False)
             layer.refresh_wrapper()
-        if mako_state["enabled"] and (blocked or (not use_mako and any(path.is_dir() for path in self._game_folders(appid)))):
-            if not blocked and not vela_state["enabled"]:
-                vela.set(appid, False, mako_state["target_fps"])
-            layer.disable(appid)
 
     def _fg_status(self, appid: str) -> dict:
         blocked = self._anticheat(appid)
         target = self._opti_target(appid) if not blocked else None
         with self._selection_lock:
-            self._reconcile_fg(appid, target is not None, bool(blocked))
+            self._reconcile_fg(appid, bool(blocked))
             return self._game_status(appid, target, blocked)
 
     def _game_status(self, appid: str, target: dict | None, blocked: str) -> dict:
         layer, vela = self._layer(), self._vela_fg()
         npu = npu_pkg.installed_package(self._home())
+        cunny = self._cunny().status(appid)
         dll, problem = "", ""
-        if target:
+        if not cunny["enabled"]:
             status = layer.status(appid)
             dll = layer.find_dll(self._steam_library_paths())
             if status["enabled"] and layer.current_dll() != dll:
                 layer.repair(dll)
             problem = "" if dll else LOSSLESS_MISSING_MESSAGE
+            if not status["enabled"]:
+                status["target_fps"] = vela.status(appid)["target_fps"]
         else:
             status = {**vela.status(appid), "installed": bool(npu and vela.layer_version())}
             if not npu and not blocked:
                 problem = npu_pkg.rootless_problem()
-        cunny = self._cunny().status(appid)
         opti = self._opti()
-        provider = opti.selected(appid)
+        provider = "cunny" if cunny["enabled"] else opti.selected(appid)
         inputs = target["inputs"] if target else []
         if target and (provider in fsr_preview.PREVIEWS or prefer_fsr_input(appid, target)):
             inputs = ["FSR 3.1"]
@@ -510,15 +531,16 @@ class Plugin:
             options = self._upscalers_for(target)
         return {
             "status": "success", **status, "lossless_dll": dll, "problem": problem,
-            "fg_engine": "mako" if target else "vela",
+            "fg_engine": "vela" if cunny["enabled"] else "mako",
             "anticheat": ANTICHEAT_MESSAGE.format(blocked) if blocked else "",
             "cunny": cunny["enabled"], "cunny_resolution": cunny["resolution"],
             "cunny_ready": bool(npu and self._cunny().layer_version()),
-            "upscaler": provider if provider != "off" else "cunny" if cunny["enabled"] else "off",
+            "upscaler": provider,
             "upscaler_options": options,
             "upscaler_inputs": inputs,
-            "upscaler_attempt": provider in fsr_preview.PREVIEWS and fsr_preview.trial_marker(opti.root, appid).is_file(),
+            "upscaler_attempt": provider in TRIAL_PROVIDERS and attempt_marker(opti.root, appid, provider).is_file(),
             "opti_ready": bool(opti.version("vela")), "xess_ready": bool(opti.version("xess")),
+            "xess_test_ready": opti.version(XESS_TEST) == XESS_TEST_ASSET["version"],
         }
 
     def _fg_enable(self, appid: str, target_fps, non_steam: bool) -> dict:
@@ -526,9 +548,9 @@ class Plugin:
             blocked = self._anticheat(appid)
             if blocked:
                 raise RuntimeError(ANTICHEAT_MESSAGE.format(blocked))
-            if self._opti_target(appid):
-                return self._enable_mako(appid, target_fps, non_steam)
-            return self._enable_vela_fg(appid, target_fps)
+            if self._cunny().status(appid)["enabled"]:
+                return self._enable_vela_fg(appid, target_fps)
+            return self._enable_mako(appid, target_fps, non_steam)
 
     def _enable_mako(self, appid: str, target_fps, non_steam: bool) -> dict:
         layer = self._layer()
@@ -538,16 +560,13 @@ class Plugin:
         self._ensure_mako()
         if self._vela_fg().status(appid)["enabled"]:
             self._vela_fg().set(appid, False)
-        previous = self._cunny().disable(appid)
         entry = layer.enable(appid, target_fps, non_steam, dll)
-        return {"status": "success", "fg_engine": "mako", "target_fps": entry["target_fps"], "wrapper": WRAPPER_TOKEN,
-                "cunny_off": previous is not None, "resolution": (previous or "Default") if previous is not None else None}
+        return {"status": "success", "fg_engine": "mako", "target_fps": entry["target_fps"], "wrapper": WRAPPER_TOKEN}
 
     def _enable_vela_fg(self, appid: str, target_fps) -> dict:
         layer, vela = self._layer(), self._vela_fg()
         layer._wrapper_is_ours()
         self._vela_npu_setup()
-        self._opti().set(appid, "off")
         entry = vela.set(appid, True, target_fps)
         layer.disable(appid)
         layer.refresh_wrapper()
@@ -602,31 +621,26 @@ class Plugin:
                 self._cunny().remove_legacy_manifest()
         return done
 
-    def _cunny_enable(self, appid: str, non_steam: bool, screen, previous_resolution: str) -> dict:
-        blocked = self._anticheat(appid)
-        if blocked:
-            raise RuntimeError(ANTICHEAT_MESSAGE.format(blocked))
+    def _cunny_enable(self, appid: str, non_steam: bool, screen, previous_resolution: str) -> tuple[str, list[str]]:
         sizes = ([screen] if screen else []) + _panel_sizes()
         resolution = resolution_for(sizes)
         if not resolution:
             shown = f" This one is {screen[0]}×{screen[1]}." if screen and len(screen) == 2 else ""
             raise RuntimeError(UNSUPPORTED_SCREEN + shown)
         installed = self._vela_npu_setup()
-        layer, cunny = self._layer(), self._cunny()
-        mako_off = layer.status(appid)["enabled"]
-        cunny.enable(appid, resolution, previous_resolution, non_steam)
-        if mako_off:
-            layer.disable(appid)   # rewrites the wrapper, CuNNy's lines included
-        else:
-            layer.refresh_wrapper()
-        return {"status": "success", "resolution": resolution, "wrapper": WRAPPER_TOKEN, "mako_off": mako_off,
-                "installed": installed}
+        self._cunny().enable(appid, resolution, previous_resolution, non_steam)
+        return resolution, installed
 
-    def _cunny_disable(self, appid: str) -> dict:
-        with self._selection_lock:
-            previous = self._cunny().disable(appid)
-            self._layer().refresh_wrapper()
-        return {"status": "success", "resolution": (previous or "Default") if previous is not None else None}
+    @staticmethod
+    def _install_opti_component(opti, name: str, asset: dict, label: str) -> None:
+        if not asset["sha256"]:
+            raise RuntimeError(f"GitHub gave no SHA256 for {label}'s zip.")
+        with tempfile.TemporaryDirectory(prefix=f"mako-armada-{name}-") as tmp:
+            archive = Path(tmp) / "component.zip"
+            _download_file(asset["url"], archive)
+            if _file_sha256(archive) != asset["sha256"]:
+                raise RuntimeError(f"The downloaded {label} zip does not match GitHub's SHA256.")
+            opti.install(name, archive, asset["version"])
 
     def _opti_setup(self, provider: str, update: bool = False) -> list[str]:
         opti = self._opti()
@@ -648,16 +662,12 @@ class Plugin:
                     raise RuntimeError(f"The FSR 4 previews need Vela OptiScaler {minimum} or newer.")
                 if version and not releases.is_newer(version, latest["version"]):
                     continue
-                if not latest["sha256"]:
-                    raise RuntimeError(f"GitHub gave no SHA256 for {repo}'s zip.")
-                with tempfile.TemporaryDirectory(prefix=f"mako-armada-{name}-") as tmp:
-                    archive = Path(tmp) / "component.zip"
-                    _download_file(latest["url"], archive)
-                    if _file_sha256(archive) != latest["sha256"]:
-                        raise RuntimeError(f"The downloaded {repo} zip does not match GitHub's SHA256.")
-                    opti.install(name, archive, latest["version"])
+                self._install_opti_component(opti, name, latest, repo)
                 label = "Vela OptiScaler" if name == "vela" else "XeSS SDK"
                 installed.append(f"{label} {latest['version']}")
+            if provider == XESS_TEST and opti.version(XESS_TEST) != XESS_TEST_ASSET["version"]:
+                self._install_opti_component(opti, XESS_TEST, XESS_TEST_ASSET, "Intel XeSS SDK 2.1.0")
+                installed.append("XeSS 2.0.2.53")
             if preview:
                 for pack in fsr_preview.packs_for(provider):
                     fsr_preview.install(opti.root, pack, _download_file, _file_sha256)
@@ -667,40 +677,37 @@ class Plugin:
     def _upscalers_for(target: dict | None) -> list[str]:
         if not target:
             return ["cunny"]
-        return list(PROVIDERS) if target.get("ffx_dx12") else ["fsr4lite", "xess"]
+        return [*(PROVIDERS if target.get("ffx_dx12") else BASE_PROVIDERS), "cunny"]
 
     def _set_upscaler(self, appid, provider, non_steam, screen, previous_resolution):
         with self._selection_lock:
             layer, opti = self._layer(), self._opti()
             layer.valid_appid(appid)
             layer._wrapper_is_ours()
-            if provider == "off":
-                opti.set(appid, "off")
-                return {"upscaler": "off", **self._cunny_disable(appid)}
-            if provider not in (*PROVIDERS, "cunny"):
+            if provider not in (*PROVIDERS, "cunny", "off"):
                 raise ValueError("Unknown upscaler")
             blocked = self._anticheat(appid)
-            if blocked:
+            if blocked and provider != "off":
                 raise RuntimeError(ANTICHEAT_MESSAGE.format(blocked))
-            target = self._opti_target(appid)
+            target = self._opti_target(appid) if not blocked else None
             if provider == "cunny":
-                if target:
-                    raise RuntimeError("This game has an upscaler input for FSR or XeSS.")
-                result = self._cunny_enable(appid, non_steam, screen, previous_resolution)
-                if opti.selected(appid) != "off":
-                    opti.set(appid, "off")
-                    layer.refresh_wrapper()
-                return {**result, "upscaler": provider}
-            if not target:
-                raise RuntimeError("No compatible upscaler input was found for this game.")
-            if provider not in self._upscalers_for(target):
-                raise RuntimeError("The FSR 4 previews need a detected DirectX 12 FSR 3.1 input.")
-            installed = self._opti_setup(provider)
-            opti.set(appid, provider, target)
-            vela_off = self._vela_fg().status(appid)["enabled"]
-            if vela_off:
-                self._vela_fg().set(appid, False)
-            return {"upscaler": provider, "installed": installed, "vela_off": vela_off, **self._cunny_disable(appid)}
+                resolution, installed = self._cunny_enable(appid, non_steam, screen, previous_resolution)
+                opti.set(appid, "off")
+            else:
+                installed = []
+                if provider != "off":
+                    if not target:
+                        raise RuntimeError("No compatible upscaler input was found for this game.")
+                    if provider not in self._upscalers_for(target):
+                        raise RuntimeError("These FSR 4 options need a detected DirectX 12 FSR 3.1 input.")
+                    installed = self._opti_setup(provider)
+                opti.set(appid, provider, target)
+                previous = self._cunny().disable(appid)
+                resolution = (previous or "Default") if previous is not None else None
+            self._reconcile_fg(appid, bool(blocked), non_steam)
+            layer.refresh_wrapper()
+            return {"status": "success", "upscaler": provider, "resolution": resolution, "installed": installed,
+                    "wrapper": WRAPPER_TOKEN, "game": self._game_status(appid, target, blocked)}
 
     async def _run(self, what: str, work, *args) -> dict:
         if not HOST_ARM64:
@@ -732,7 +739,12 @@ class Plugin:
         resolution for the game, which turning it off gives back; the answer's `resolution` is what to set in Steam."""
         if enabled:
             return await self.set_upscaler(appid, "cunny", non_steam, screen, previous_resolution)
-        return await self._run("CuNNy off", self._cunny_disable, str(appid))
+        def disable(appid):
+            with self._selection_lock:
+                if not self._cunny().status(appid)["enabled"]:
+                    return {"status": "success", "resolution": None}
+                return self._set_upscaler(appid, "off", non_steam, None, "")
+        return await self._run("CuNNy off", disable, str(appid))
 
     async def set_upscaler(self, appid, provider, non_steam=False, screen=None, previous_resolution="") -> dict:
         return await self._run("set upscaler", self._set_upscaler, str(appid), provider, bool(non_steam), screen,
@@ -944,9 +956,8 @@ class Plugin:
                     release_files.add(target)
                     if not (target.is_file() and _file_sha256(target) == hashlib.sha256(data).hexdigest()):
                         files[target] = data
-        # Decky makes plugin.json root-owned at every load (its flags decide whether the backend runs as root). A
-        # release that only changes its store text keeps the installed one; a new name, new flags or a new API version
-        # need Decky's installer.
+        # Decky owns plugin.json because it controls backend permissions. Keep compatible manifests in place.
+        # Decky's installer applies the Jedi-Armada rename when an updated manifest is read-only.
         manifest = plugin_dir / "plugin.json"
         if manifest in files and manifest.exists() and not os.access(manifest, os.W_OK):
             try:
@@ -954,11 +965,13 @@ class Plugin:
                 release_manifest = json.loads(files[manifest])
             except ValueError:
                 installed_manifest, release_manifest = None, {}
-            if isinstance(installed_manifest, dict) and isinstance(release_manifest, dict) and all(
-                installed_manifest.get(key) == release_manifest.get(key) for key in ("name", "flags", "api_version")
-            ):
-                decky.logger.info("[Mako-Armada] plugin.json is read-only; keeping the installed one")
-                del files[manifest]
+            if isinstance(installed_manifest, dict) and isinstance(release_manifest, dict):
+                old_name, new_name = installed_manifest.get("name"), release_manifest.get("name")
+                same_plugin = old_name == new_name or (old_name, new_name) == ("Mako-Armada", PLUGIN_NAME)
+                if same_plugin and all(installed_manifest.get(key) == release_manifest.get(key)
+                                       for key in ("flags", "api_version")):
+                    decky.logger.info("[Mako-Armada] Keeping the installed plugin.json")
+                    del files[manifest]
         blocked = [
             str(path.relative_to(plugin_dir)) for path in files
             if not (os.access(path, os.W_OK) if path.exists() else os.access(self._existing_parent(path), os.W_OK))
@@ -999,7 +1012,7 @@ class Plugin:
             layer.repair(layer.find_dll(self._steam_library_paths()))
             for appid in set(layer.enabled_apps()) | self._vela_fg().enabled_apps():
                 blocked = bool(self._anticheat(appid))
-                self._reconcile_fg(appid, not blocked and bool(self._opti_target(appid)), blocked)
+                self._reconcile_fg(appid, blocked)
             layer.refresh_wrapper()
             cunny.remove_legacy_manifest()
 

@@ -251,12 +251,11 @@ class MakoLayer:
         return [appid, str((value << 32) | 0x02000000)] if value & 0x80000000 else [appid]
 
     def _render_wrapper(self, state: Dict[str, Any]) -> str:
-        optiscaler = self.optiscaler_games() if self.optiscaler_games else {}
-        cunny = {appid: lines for appid, lines in (self.cunny_games() if self.cunny_games else {}).items()
-                 if appid not in optiscaler}
+        cunny = self.cunny_games() if self.cunny_games else {}
+        optiscaler = {appid: launch for appid, launch in (self.optiscaler_games() if self.optiscaler_games else {}).items()
+                      if appid not in cunny}
         vela_fg = self.vela_fg_games(cunny) if self.vela_fg_games else {}
-        vela = {appid: [*vela_fg.get(appid, []), *cunny.get(appid, [])]
-                for appid in vela_fg.keys() | cunny.keys() if appid not in optiscaler}
+        vela = {appid: [*vela_fg.get(appid, []), *lines] for appid, lines in cunny.items()}
         # Vela keeps Gamescope WSI available. An old MAKO profile cannot override it.
         mako = sorted(state["apps"].keys() - vela.keys(), key=int) if state["dll"] else []
         lines = ["#!/bin/sh", WRAPPER_MARKER,
