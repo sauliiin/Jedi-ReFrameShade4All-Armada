@@ -33,6 +33,12 @@ FSR 4.1 Lite uses Vela's **FSR 4 Fast** mode on the GPU. XeSS uses Intel's **XeS
 
 The plugin looks for the game's upscaler DLLs. Some games compile their upscaler into the executable and show CuNNy as a result. FSR and XeSS use a private bubblewrap overlay at launch to load OptiScaler. If the mount fails, the game starts with its usual files.
 
+### FSR 4 preview
+
+The **3.5.0-test.1** prerelease adds seven test options for games with a detected DirectX 12 FSR 3.1 input. The options are AMD FSR 4.1.2 Lite, AMD FSR 4.1.2 INT8, AMD FSR 4.1.2 RDNA2 INT8, Valve FSR 4.1.1 INT8, FSR 4.0.2c INT8, Cyboman FSR 4.1.2 Lite Lossy, and HelixSR HLX FSR 4. Install the prerelease ZIP manually. The plugin downloads the selected runtime on first use. The AMD and Valve options need `7z`, `7zz`, `7za`, or `bsdtar` to open the FidelityFX SDK archive.
+
+In **Silent Hill f**, select **FSR 3.1** in the game's graphics menu. Select one **Test** option in the plugin and restart the game to try that runtime. Check the OptiScaler overlay for the active upscaler. Rendering on Armada and a fix for the flicker are still unverified. If a test launch crashes or the device restarts, the following launch skips the test runtime. Select **Off**, then reselect a test option to retry.
+
 ### CuNNy
 
 CuNNy HQ is the highest-quality network of Vela's universal NPU upscaler. With it on, Steam's resolution for the game is set to half the screen (960×540 on a 1080p screen, 960×600 on 1200p, 1280×720 on 1440p), and the network upscales each frame 2× to the screen on the NPU, leaving the GPU to the game. Its settings are fixed: no extra sharpening, edge smoothing before and after the network, no temporal pass.

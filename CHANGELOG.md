@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.5.0-test.1
+
+- Added seven DirectX 12 FSR 4 test options for games with a detected FSR 3.1 input. The selected runtime is downloaded on first use.
+- Silent Hill f uses its FSR 3.1 input with OptiScaler when detected.
+- After an interrupted FSR 4 test launch, the next launch skips the test runtime. Select **Off** and reselect the test option to try again.
+
 ## 3.4.0
 
 - Added **Vela Frame Generation** for games that offer CuNNy HQ. It uses the same per-game Target FPS control and can be enabled independently of CuNNy.

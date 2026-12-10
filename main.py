@@ -22,12 +22,13 @@ from pathlib import Path
 # Decky leaves the plugin folder itself root-owned, so Plugin Update can't create a top-level py_modules/.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "defaults" / "py_modules"))
 import anticheat  # noqa: E402
+import fsr_preview  # noqa: E402
 import npu_pkg  # noqa: E402
 import optiscaler  # noqa: E402
 import releases  # noqa: E402
 from cunny import UNSUPPORTED_SCREEN, Cunny, resolution_for  # noqa: E402
 from mako_layer import MakoLayer, TARGET_FPS_MIN, WRAPPER_TOKEN  # noqa: E402
-from opti_launch import PROVIDERS  # noqa: E402
+from opti_launch import PROVIDERS, prefer_fsr_input  # noqa: E402
 from vela_framegen import VelaFrameGen  # noqa: E402
 
 PLUGIN_NAME = "Mako-Armada"
@@ -499,7 +500,14 @@ class Plugin:
             if not npu and not blocked:
                 problem = npu_pkg.rootless_problem()
         cunny = self._cunny().status(appid)
-        provider = self._opti().selected(appid)
+        opti = self._opti()
+        provider = opti.selected(appid)
+        inputs = target["inputs"] if target else []
+        if target and (provider in fsr_preview.PREVIEWS or prefer_fsr_input(appid, target)):
+            inputs = ["FSR 3.1"]
+        options = []
+        if not blocked:
+            options = self._upscalers_for(target)
         return {
             "status": "success", **status, "lossless_dll": dll, "problem": problem,
             "fg_engine": "mako" if target else "vela",
@@ -507,9 +515,10 @@ class Plugin:
             "cunny": cunny["enabled"], "cunny_resolution": cunny["resolution"],
             "cunny_ready": bool(npu and self._cunny().layer_version()),
             "upscaler": provider if provider != "off" else "cunny" if cunny["enabled"] else "off",
-            "upscaler_options": [] if blocked else list(PROVIDERS) if target else ["cunny"],
-            "upscaler_inputs": target["inputs"] if target else [],
-            "opti_ready": bool(self._opti().version("vela")), "xess_ready": bool(self._opti().version("xess")),
+            "upscaler_options": options,
+            "upscaler_inputs": inputs,
+            "upscaler_attempt": provider in fsr_preview.PREVIEWS and fsr_preview.trial_marker(opti.root, appid).is_file(),
+            "opti_ready": bool(opti.version("vela")), "xess_ready": bool(opti.version("xess")),
         }
 
     def _fg_enable(self, appid: str, target_fps, non_steam: bool) -> dict:
@@ -621,17 +630,22 @@ class Plugin:
 
     def _opti_setup(self, provider: str, update: bool = False) -> list[str]:
         opti = self._opti()
+        preview = provider in fsr_preview.PREVIEWS
         installed = []
         with self._install_lock:
             for name, repo, pattern in (("vela", VELA_REPO, VELA_ZIP_RE), ("xess", XESS_REPO, XESS_ZIP_RE)):
                 version = opti.version(name)
                 needed = name == "vela" or provider == "xess"
-                if not (needed and not version or update and version):
+                minimum = fsr_preview.MIN_VELA if preview and name == "vela" else ""
+                too_old = minimum and version and releases.is_newer(version, minimum)
+                if not (needed and not version or update and version or too_old):
                     continue
                 latest = releases.newest(
                     self._release_assets(repo, use_cache=not update, every_release=name == "xess"), pattern)
                 if not latest:
                     raise RuntimeError(f"No compatible asset found for {repo}.")
+                if minimum and releases.is_newer(latest["version"], minimum):
+                    raise RuntimeError(f"The FSR 4 previews need Vela OptiScaler {minimum} or newer.")
                 if version and not releases.is_newer(version, latest["version"]):
                     continue
                 if not latest["sha256"]:
@@ -644,7 +658,16 @@ class Plugin:
                     opti.install(name, archive, latest["version"])
                 label = "Vela OptiScaler" if name == "vela" else "XeSS SDK"
                 installed.append(f"{label} {latest['version']}")
+            if preview:
+                for pack in fsr_preview.packs_for(provider):
+                    fsr_preview.install(opti.root, pack, _download_file, _file_sha256)
         return installed
+
+    @staticmethod
+    def _upscalers_for(target: dict | None) -> list[str]:
+        if not target:
+            return ["cunny"]
+        return list(PROVIDERS) if target.get("ffx_dx12") else ["fsr4lite", "xess"]
 
     def _set_upscaler(self, appid, provider, non_steam, screen, previous_resolution):
         with self._selection_lock:
@@ -670,6 +693,8 @@ class Plugin:
                 return {**result, "upscaler": provider}
             if not target:
                 raise RuntimeError("No compatible upscaler input was found for this game.")
+            if provider not in self._upscalers_for(target):
+                raise RuntimeError("The FSR 4 previews need a detected DirectX 12 FSR 3.1 input.")
             installed = self._opti_setup(provider)
             opti.set(appid, provider, target)
             vela_off = self._vela_fg().status(appid)["enabled"]

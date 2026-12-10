@@ -10,18 +10,21 @@ import tempfile
 import zipfile
 
 from cunny import _write_atomic
+from fsr_preview import trial_marker
 from opti_launch import FSR_PROVIDER, OPTIPATCHER, PROVIDERS, VELA_FILES, XESS_DLL, component
 
 
+DX12_FFX_INPUTS = {"amd_fidelityfx_dx12.dll", "amd_fidelityfx_loader_dx12.dll",
+                   "amd_fidelityfx_upscaler_dx12.dll"}
 INPUTS = {
     "nvngx_dlss.dll": "DLSS", "sl.dlss.dll": "DLSS", "nvunityplugin.dll": "DLSS",
     "libxess.dll": "XeSS", "libxess_dx11.dll": "XeSS", "xess_dx11.dll": "XeSS",
     "ffx_fsr2_api_x64.dll": "FSR 2", "ffx_fsr2_api_dx12_x64.dll": "FSR 2",
     "ffx_fsr2_api_dx11_x64.dll": "FSR 2", "ffx_fsr2_api_vk_x64.dll": "FSR 2",
     "ffx_fsr3upscaler_x64.dll": "FSR 3", "ffx_fsr3_x64.dll": "FSR 3",
-    "amd_fidelityfx_dx12.dll": "FSR 3.1", "amd_fidelityfx_upscaler_dx12.dll": "FSR 3.1",
     "amd_fidelityfx_dx11.dll": "FSR 3.1", "amd_fidelityfx_vk.dll": "FSR 3.1",
     "amd_fidelityfx_upscaler_vk.dll": "FSR 3.1",
+    **dict.fromkeys(DX12_FFX_INPUTS, "FSR 3.1"),
 }
 SKIP_DIRS = {"_commonredist", "redist", "commonredist", "installer", "_installer", "backup", "backups",
              "optiscaler", ".upscale-sgsr3", "crashreportclient", "easyanticheat"}
@@ -45,6 +48,7 @@ def scan(folders, shortcut_exe=None):
         if root == root.parent or (shortcut_exe and not shortcut_exe.is_relative_to(root)):
             continue
         inputs, exes, hits = set(), [], set()
+        ffx_dx12 = False
         remaining = MAX_ENTRIES
         for current, dirs, files in os.walk(root):
             here = Path(current)
@@ -58,6 +62,7 @@ def scan(folders, shortcut_exe=None):
                 if lower in INPUTS:
                     inputs.add(INPUTS[lower])
                     hits.add(here)
+                    ffx_dx12 |= lower in DX12_FFX_INPUTS
                 elif lower.endswith(".exe") and not SKIP_EXE.search(lower):
                     exes.append(here / name)
         if not inputs:
@@ -77,7 +82,7 @@ def scan(folders, shortcut_exe=None):
         names = {path.name.lower() for path in exe.parent.iterdir()}
         if {"dxgi.dll", "optiscaler.ini"}.intersection(names):
             continue
-        return {"root": str(root), "exe": str(exe), "inputs": sorted(inputs)}
+        return {"root": str(root), "exe": str(exe), "inputs": sorted(inputs), "ffx_dx12": ffx_dx12}
     return None
 
 
@@ -106,6 +111,7 @@ class OptiScaler:
             path.unlink(missing_ok=True)
         else:
             _write_atomic(path, json.dumps({**target, "provider": provider}).encode("utf-8"), 0o644)
+        trial_marker(self.root, appid).unlink(missing_ok=True)
 
     def wrapper_games(self):
         with self.lock:

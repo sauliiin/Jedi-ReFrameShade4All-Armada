@@ -233,10 +233,23 @@ function TextRow({ children, color, size = "0.85em" }) {
 
 // ----- frame generation -----
 
-const UPSCALER_LABEL = { off: "Off", cunny: "CuNNy HQ · NPU", fsr4lite: "FSR 4.1 Lite", xess: "XeSS 3.0" };
+const FSR_PREVIEW_LABELS = {
+    amd412lite: "AMD FSR 4.1.2 Lite · Test",
+    amd412full: "AMD FSR 4.1.2 INT8 · Test",
+    amd412rdna2: "AMD FSR 4.1.2 RDNA2 INT8 · Test",
+    valve411: "Valve FSR 4.1.1 INT8 · Test",
+    int8402c: "FSR 4.0.2c INT8 · Test",
+    cyboman412: "Cyboman FSR 4.1.2 Lite Lossy · Test",
+    helixfsr4: "HelixSR HLX FSR 4 · Test",
+};
+const UPSCALER_LABEL = { off: "Off", cunny: "CuNNy HQ · NPU", fsr4lite: "FSR 4.1 Lite", xess: "XeSS 3.0", ...FSR_PREVIEW_LABELS };
 function upscalerNote(fg) {
     if (fg.anticheat)
         return h("span", { style: { color: COLORS.warn } }, fg.anticheat);
+    if (fg.upscaler_attempt)
+        return "FSR 4 test in progress or interrupted. If the game is closed, select Off, then reselect the test to retry.";
+    if (FSR_PREVIEW_LABELS[fg.upscaler])
+        return "Select FSR 3.1 in the game’s graphics settings. Restart the game to apply.";
     if (fg.upscaler_inputs.length) {
         const input = fg.upscaler_inputs.join(" or ");
         return fg.upscaler === "off"
@@ -375,8 +388,11 @@ function FrameGenSection() {
             setBusy(true);
             const current = await getLaunchOptions(id);
             const cunny = choice === "cunny";
+            const preview = !!FSR_PREVIEW_LABELS[choice];
             if (cunny && !fg.cunny_ready)
                 say.progress("Preparing Vela's NPU package and layers…");
+            else if (preview)
+                say.progress(`Preparing ${FSR_PREVIEW_LABELS[choice]}…`);
             else if ((choice === "xess" && (!fg.xess_ready || !fg.opti_ready)) || (choice === "fsr4lite" && !fg.opti_ready))
                 say.progress(`Downloading components for ${UPSCALER_LABEL[choice]}…`);
             const nonSteam = !!games.find((g) => g.appid === appid)?.non_steam;
@@ -389,9 +405,9 @@ function FrameGenSection() {
             SteamClient.Apps.SetAppLaunchOptions(id, withWrapper(current, choice !== "off" || fgEnabled));
             if (r.resolution)
                 await setResolution(id, r.resolution);
-            setFg({ ...fg, enabled: fgEnabled, upscaler: choice, cunny,
+            setFg({ ...fg, enabled: fgEnabled, upscaler: choice, cunny, upscaler_attempt: false,
                 cunny_resolution: cunny ? r.resolution : "", cunny_ready: fg.cunny_ready || cunny,
-                opti_ready: fg.opti_ready || choice === "fsr4lite" || choice === "xess", xess_ready: fg.xess_ready || choice === "xess" });
+                opti_ready: fg.opti_ready || preview || choice === "fsr4lite" || choice === "xess", xess_ready: fg.xess_ready || choice === "xess" });
             if (cunny)
                 say.ok(`CuNNy on at ${r.resolution}, upscaled 2× on the NPU.`);
             else if (choice === "off")
@@ -561,7 +577,7 @@ function PluginUpdateSection() {
             ? info.message || "Could not check for updates."
             : info.update_available
                 ? `Plugin v${info.installed_version} installed — v${info.latest_version} available`
-                : `Plugin v${info.installed_version || "?"} installed (latest)`;
+                : `Plugin v${info.installed_version || "?"} installed (${info.installed_version?.includes("-test.") ? "test build" : "latest"})`;
     const size = info?.size ? ` (${Math.max(1, Math.round(info.size / 1048576))} MB)` : "";
     const notePoints = info?.update_available ? releaseNotePoints(info.notes) : [];
     const parts = components?.status === "success" ? components.components || [] : [];

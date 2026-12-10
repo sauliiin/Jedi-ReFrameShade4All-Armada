@@ -10,17 +10,25 @@ import sys
 import tempfile
 
 import anticheat
+import fsr_preview
 
 
 FSR_PROVIDER = "amd_fidelityfx_upscaler_vk.dll"
 OPTIPATCHER = "OptiScaler/plugins/OptiPatcher.asi"
 VELA_FILES = ("dxgi.dll", OPTIPATCHER, FSR_PROVIDER)
 XESS_DLL = "libxess.dll"
-PROVIDERS = ("fsr4lite", "xess")
+PROVIDERS = ("fsr4lite", "xess", *fsr_preview.PREVIEWS)
 
 
 class ProtectedGame(Exception):
     pass
+
+
+def prefer_fsr_input(appid, target):
+    """Silent Hill f can flicker through DLSS. Prefer its FSR 3.1 input when detected."""
+    return "FSR 3.1" in target["inputs"] and (
+        appid == "2947440" or Path(target["exe"]).name.lower() in {"shf.exe", "shf-win64-shipping.exe"}
+    )
 
 
 def component(root, name):
@@ -34,23 +42,41 @@ def wine_path(path):
     return "Z:" + str(path).replace("/", "\\")
 
 
-def scaler_ini(choice, inputs, live, xess, log):
+def scaler_ini(choice, inputs, live, xess, log, *, fsr_input_only=False, root=None):
     fsr = choice == "fsr4lite"
-    dx11, dx12, vk = ("sgsr3_12", "sgsr3", "sgsr3") if fsr else ("xess_12", "xess", "xess")
-    spoof = str("DLSS" in inputs and not {"XeSS", "FSR 3.1"}.intersection(inputs)).lower()
+    preview = fsr_preview.PREVIEWS.get(choice)
+    if preview:
+        dx11, dx12, vk = "auto", "ffx" if preview.driver else fsr_preview.CUSTOM_NAME, "auto"
+    else:
+        dx11, dx12, vk = ("sgsr3_12", "sgsr3", "sgsr3") if fsr else ("xess_12", "xess", "xess")
+    other_inputs = str(not fsr_input_only).lower()
+    spoof = str(not fsr_input_only and "DLSS" in inputs and not {"XeSS", "FSR 3.1"}.intersection(inputs)).lower()
+    fps_overlay = "ShowFps=true\nFpsOverlayType=1\n" if preview else ""
     config = (
         f"[Upscalers]\nDx11Upscaler={dx11}\nDx12Upscaler={dx12}\nVulkanUpscaler={vk}\n"
         "[FrameGen]\nEnabled=false\nFGInput=nofg\nFGOutput=nofg\n"
         f"[Spoofing]\nDxgi={spoof}\n"
-        "[Plugins]\nLoadAsiPlugins=true\n"
-        "[Inputs]\nEnableDlssInputs=true\nEnableXeSSInputs=true\nEnableFfxInputs=true\n"
+        f"[Plugins]\nLoadAsiPlugins={other_inputs}\n"
+        f"[Inputs]\nEnableDlssInputs={other_inputs}\nEnableXeSSInputs={other_inputs}\nEnableFfxInputs=true\n"
         "UseFfxInputs=true\nUseFsr2Inputs=true\nUseFsr3Inputs=true\n"
-        "[Menu]\nDisableSplash=true\nShortcutKey=-1\nFGShortcutKey=-1\n"
+        f"[Menu]\nDisableSplash=true\nShortcutKey=-1\nFGShortcutKey=-1\n{fps_overlay}"
         f"[Log]\nLogToFile=true\nLogLevel=2\nLogFileName={wine_path(log)}\n"
         f"[Vela]\nVelaLivePath={wine_path(live)}\n"
     )
     if xess:
         config += f"[Libraries]\nXeSSPath={wine_path(xess)}\n"
+    if preview:
+        pack = fsr_preview.pack_path(root, preview.pack)
+        config += f"[Libraries]\nOptiDllPath={wine_path(pack)}\n"
+        if preview.driver:
+            sdk = fsr_preview.pack_path(root, "sdk")
+            config += (f"FfxDx12Path={wine_path(sdk / fsr_preview.DX12_FFX)}\n"
+                       f"FfxDx12SRPath={wine_path(sdk / fsr_preview.DX12_SR)}\n")
+        config += "[FSR]\nUpscalerIndex=0\nFsr4EnableWatermark=true\n"
+        if preview.driver:
+            config += f"Fsr4GpuSupport={preview.support}\nFsr4Model={preview.model}\n"
+        else:
+            config += f"[{fsr_preview.CUSTOM_NAME}]\nUpscalerIndex=0\n"
     return config
 
 
@@ -90,6 +116,31 @@ def overlay_args(bwrap, game, layer, work, sources):
     return mounts
 
 
+def run_preview(command, env, started, marker):
+    """A power loss or failed game run leaves a one-shot launch marker."""
+    try:
+        with marker.open("x") as file:
+            identity = os.fstat(file.fileno()).st_ino
+            file.write("FSR 4 preview running\n")
+            file.flush()
+            os.fsync(file.fileno())
+    except FileExistsError:
+        raise ValueError("Previous FSR 4 preview attempt did not finish. Select Off before retrying.") from None
+    directory = os.open(marker.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    result = subprocess.run(command, env=env)
+    if result.returncode == 0 or not started.exists():
+        try:
+            if marker.stat().st_ino == identity:
+                marker.unlink()
+        except FileNotFoundError:
+            pass
+    return result
+
+
 def launch(root, appid, settings, args):
     install = Path(settings["root"]).resolve(strict=True)
     preferred = Path(settings["exe"]).resolve(strict=True)
@@ -106,11 +157,16 @@ def launch(root, appid, settings, args):
     choice = settings["provider"]
     if choice not in PROVIDERS:
         raise ValueError("Unknown upscaler")
+    preview = choice in fsr_preview.PREVIEWS
+    if preview and not settings.get("ffx_dx12"):
+        raise ValueError("No DirectX 12 FSR 3.1 input was detected")
+    if preview and not all(fsr_preview.installed(root, pack) for pack in fsr_preview.packs_for(choice)):
+        raise ValueError("The FSR 4 preview files are incomplete")
     vela = component(root, "vela")
     xess = component(root, "xess") / XESS_DLL if choice == "xess" else None
     if xess and not xess.is_file():
         raise ValueError("XeSS SDK is incomplete")
-    sources = {name: vela / name for name in VELA_FILES if name != FSR_PROVIDER or not xess}
+    sources = {name: vela / name for name in VELA_FILES if name != FSR_PROVIDER or choice == "fsr4lite"}
     env = dict(os.environ)
     overrides = env.get("WINEDLLOVERRIDES", "").split(";")
     for override in overrides:
@@ -132,16 +188,24 @@ def launch(root, appid, settings, args):
             layer = scratch / "layer"
             config = scratch / "OptiScaler.ini"
             live = scratch / "live.ini"
-            live.write_text("model=fsr4fast\nnpu=0\n" if not xess else "", encoding="ascii")
+            live.write_text("model=fsr4fast\nnpu=0\n" if choice == "fsr4lite" else "", encoding="ascii")
             env["VELA_LIVE_PATH"] = wine_path(live)
             log = root / "games" / f"{appid}.log"
-            config.write_text(scaler_ini(choice, set(settings["inputs"]), live, xess, log), encoding="utf-8")
+            config.write_text(
+                scaler_ini(choice, set(settings["inputs"]), live, xess, log,
+                           fsr_input_only=preview or prefer_fsr_input(appid, settings), root=root),
+                encoding="utf-8",
+            )
             sources["OptiScaler.ini"] = config
             mounts = overlay_args(bwrap, game, layer, work, sources)
             started = scratch / "started"
             # Retry only when setup failed before the command began. A game exit stays a game exit.
             inside = 'touch -- "$1" || exit 125; shift; exec "$@"'
-            result = subprocess.run([*mounts, "--", "/bin/sh", "-c", inside, "mako", str(started), *args], env=env)
+            command = [*mounts, "--", "/bin/sh", "-c", inside, "mako", str(started), *args]
+            if preview:
+                result = run_preview(command, env, started, fsr_preview.trial_marker(root, appid))
+            else:
+                result = subprocess.run(command, env=env)
             return result.returncode if started.exists() else None
 
 

@@ -32,11 +32,22 @@ def parse_version(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in version.split("."))
 
 
+def _version_order(version: str):
+    base, _, suffix = version.partition("-")
+    numbers = parse_version(base)
+    if numbers and not suffix and base == version:
+        return numbers, 1, 0
+    preview = re.fullmatch(r"test\.(\d+)", suffix)
+    if numbers and preview:
+        return numbers, 0, int(preview[1])
+    return None
+
+
 def is_newer(installed: str, latest: str) -> bool:
-    installed_tuple, latest_tuple = parse_version(installed), parse_version(latest)
-    if not installed_tuple or not latest_tuple:
+    installed_order, latest_order = _version_order(installed), _version_order(latest)
+    if installed_order is None or latest_order is None:
         return installed != latest
-    return installed_tuple < latest_tuple
+    return installed_order < latest_order
 
 
 def _asset(name: str, url, size, sha256: str, notes: str, tag: str) -> dict:
