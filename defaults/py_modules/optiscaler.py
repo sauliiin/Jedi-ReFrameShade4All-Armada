@@ -11,7 +11,7 @@ import zipfile
 
 from cunny import _write_atomic
 from fsr_preview import trial_marker
-from opti_launch import FSR_PROVIDER, OPTIPATCHER, PROVIDERS, VELA_FILES, XESS_DLL, component
+from opti_launch import FSR_PROVIDER, NPU_PROVIDER, OPTIPATCHER, PROVIDERS, VELA_FILES, XESS_DLL, component, npu_log
 
 
 DX12_FFX_INPUTS = {"amd_fidelityfx_dx12.dll", "amd_fidelityfx_loader_dx12.dll",
@@ -32,6 +32,17 @@ SKIP_EXE = re.compile(r"launcher|unins|setup|crash|report|prereq|redist|easyanti
                       r"^play(?:rdr2?|gtaiv|gtav)\.exe$", re.I)
 MAX_DEPTH = 10
 MAX_ENTRIES = 60000
+# Upscalers linked into the game binary instead of shipped as a DLL (Unreal's FSR 2 plugin, for one): their exported
+# or logged function names. OptiScaler finds such an FSR by pattern search.
+EMBEDDED_MARKERS = {
+    b"ffxfsr2contextcreate": "FSR 2", b"ffx_fsr2_": "FSR 2", b"ffxfsr2getinterfacedx11": "FSR 2",
+    b"ffxfsr3upscalercontextcreate": "FSR 3", b"ffx_fsr3upscaler": "FSR 3",
+    b"nvsdk_ngx_d3d12_init": "DLSS", b"nvsdk_ngx_d3d11_init": "DLSS",
+    b"xessd3d12createcontext": "XeSS", b"xessd3d11createcontext": "XeSS",
+}
+ENGINE_BINARIES = ("unityplayer.dll", "gameassembly.dll")
+READ_LIMIT = 512 << 20   # an Unreal shipping exe is 60-200 MB
+CHUNK = 8 << 20
 VELA_ZIP_FILES = {
     "dxgi.dll": "upscale/assets/sgsr3/OptiScaler.dll",
     OPTIPATCHER: "upscale/assets/sgsr3/OptiPatcher.asi",
@@ -39,8 +50,55 @@ VELA_ZIP_FILES = {
 }
 
 
-def scan(folders, shortcut_exe=None):
-    """Find a Windows executable and original upscaler DLLs in the same installation."""
+def binary_markers(path, limit=READ_LIMIT):
+    """The upscalers whose function names the file contains, reading at most `limit` bytes."""
+    found, tail = set(), b""
+    overlap = max(len(marker) for marker in EMBEDDED_MARKERS) - 1
+    with path.open("rb") as file:
+        while limit > 0:
+            block = file.read(min(CHUNK, limit))
+            if not block:
+                break
+            limit -= len(block)
+            text = tail + block.lower()
+            found.update(name for marker, name in EMBEDDED_MARKERS.items() if marker in text)
+            tail = text[-overlap:]
+    return found
+
+
+def embedded_inputs(exe, cache=None):
+    """Upscalers built into the game's exe or its engine library, cached per file size and modification time."""
+    binaries = [exe] + [path for path in exe.parent.iterdir() if path.name.lower() in ENGINE_BINARIES]
+    try:
+        known = json.loads(cache.read_text(encoding="utf-8")) if cache else {}
+        if not isinstance(known, dict):
+            known = {}
+    except (OSError, ValueError):
+        known = {}
+    found, changed = set(), False
+    for path in binaries:
+        try:
+            info = path.stat()
+            key = f"{info.st_size}:{info.st_mtime_ns}"
+            entry = known.get(str(path))
+            if not isinstance(entry, dict) or entry.get("key") != key:
+                entry = {"key": key, "found": sorted(binary_markers(path))}
+                known[str(path)] = entry
+                changed = True
+            found.update(entry["found"])
+        except OSError:
+            continue
+    if cache and changed:
+        try:
+            _write_atomic(cache, json.dumps(known, indent=1).encode("utf-8"), 0o644)
+        except OSError:
+            pass
+    return found
+
+
+def scan(folders, shortcut_exe=None, cache=None):
+    """Find a Windows executable and the game's own upscaler: a DLL in the same installation or, with none, one built
+    into the executable. `cache` remembers what each executable holds."""
     for folder in dict.fromkeys(folders):
         if not folder.is_absolute() or not folder.is_dir():
             continue
@@ -65,8 +123,6 @@ def scan(folders, shortcut_exe=None):
                     ffx_dx12 |= lower in DX12_FFX_INPUTS
                 elif lower.endswith(".exe") and not SKIP_EXE.search(lower):
                     exes.append(here / name)
-        if not inputs:
-            continue
         if shortcut_exe:
             exe = shortcut_exe
         elif exes:
@@ -82,7 +138,14 @@ def scan(folders, shortcut_exe=None):
         names = {path.name.lower() for path in exe.parent.iterdir()}
         if {"dxgi.dll", "optiscaler.ini"}.intersection(names):
             continue
-        return {"root": str(root), "exe": str(exe), "inputs": sorted(inputs), "ffx_dx12": ffx_dx12}
+        # Without an FSR DLL in the folder, OptiScaler looks for an FSR built into the exe.
+        fsr_pattern = not any(name.startswith("FSR") for name in inputs)
+        if not inputs:
+            inputs = embedded_inputs(exe, cache)
+            if not inputs:
+                continue
+        return {"root": str(root), "exe": str(exe), "inputs": sorted(inputs), "ffx_dx12": ffx_dx12,
+                "fsr_pattern": fsr_pattern}
     return None
 
 
@@ -90,7 +153,10 @@ class OptiScaler:
     def __init__(self, home, lock):
         self.root = home / ".local/share/mako-armada/optiscaler"
         self.games = self.root / "games"
+        self.scan_cache = self.root / "exe-scan.json"
         self.lock = lock
+        # Set by the plugin: the NPU layer's wrapper lines for an FSR 4.1 Lite game, given its layer log.
+        self.npu_lines = None
 
     def settings_path(self, appid):
         if not re.fullmatch(r"[1-9][0-9]*", appid):
@@ -117,12 +183,20 @@ class OptiScaler:
         with self.lock:
             launcher = shlex.quote(str(Path(__file__).with_name("opti_launch.py").resolve()))
             root = shlex.quote(str(self.root))
-            return {
-                file.stem: [f'if [ -r {launcher} ] && command -v python3 >/dev/null; then '
-                            f'exec python3 -E {launcher} {root} "$appid" "$@"; fi']
-                for file in self.games.glob("*.json")
-                if re.fullmatch(r"[1-9][0-9]*", file.stem) and self.selected(file.stem) != "off"
-            }
+            games = {}
+            for file in self.games.glob("*.json"):
+                if not re.fullmatch(r"[1-9][0-9]*", file.stem):
+                    continue
+                provider = self.selected(file.stem)
+                if provider == "off":
+                    continue
+                lines = []
+                if provider == NPU_PROVIDER and self.npu_lines:
+                    lines = self.npu_lines(npu_log(self.root, file.stem))
+                lines.append(f'if [ -r {launcher} ] && command -v python3 >/dev/null; then '
+                             f'exec python3 -E {launcher} {root} "$appid" "$@"; fi')
+                games[file.stem] = lines
+            return games
 
     def version(self, name):
         try:

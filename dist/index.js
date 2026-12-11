@@ -237,7 +237,7 @@ const FSR_DX12_LABELS = {
     helixfsr4: "HelixSR HLX FSR 4",
 };
 const UPSCALER_LABEL = {
-    off: "Off", cunny: "CuNNy HQ · NPU", fsr4lite: "FSR 4.1 Lite", xess: "XeSS 3.0",
+    off: "Off", cunny: "CuNNy HQ · NPU", fsr4lite: "FSR 4.1 Lite · NPU", xess: "XeSS 3.0",
     ...FSR_DX12_LABELS,
 };
 function upscalerNote(fg) {
@@ -249,6 +249,8 @@ function upscalerNote(fg) {
         return "Upscaler launch active or interrupted. If the game is closed, select Off, then reselect the upscaler to retry.";
     if (FSR_DX12_LABELS[fg.upscaler])
         return "Select FSR 3.1 in the game’s graphics settings. Restart the game to apply.";
+    if (fg.upscaler === "fsr4lite" && !fg.fsr_npu_ready)
+        return h("span", { style: { color: COLORS.warn } }, "The NPU parts aren't installed, so FSR 4.1 Lite runs on the GPU. Select Off, then FSR 4.1 Lite · NPU again to install them.");
     if (fg.upscaler_inputs.length) {
         const input = fg.upscaler_inputs.join(" or ");
         return fg.upscaler === "off"
@@ -256,6 +258,40 @@ function upscalerNote(fg) {
             : `Select ${input} in the game’s graphics settings. Restart the game to apply changes.`;
     }
     return `CuNNy HQ upscales from half the screen.${fg.cunny_ready ? "" : " First use downloads Vela's NPU package and layers."}`;
+}
+// The game's library icon from Steam's own store, as the library shows it. A non-Steam shortcut's icon loads after
+// the first request, so the lookup tries again a few times.
+const ICON_TRIES = 6;
+const ICON_RETRY_MS = 500;
+function GameIcon({ appid }) {
+    const [url, setUrl] = SP_REACT.useState("");
+    SP_REACT.useEffect(() => {
+        let timer, tries = 0;
+        const look = () => {
+            try {
+                const store = window.appStore;
+                const app = store?.GetAppOverviewByAppID?.(Number(appid));
+                const found = app && store.GetIconURLForApp ? store.GetIconURLForApp(app) : "";
+                if (found)
+                    setUrl(found);
+                else if (store?.GetAppOverviewByAppID && ++tries < ICON_TRIES)
+                    timer = setTimeout(look, ICON_RETRY_MS);
+            }
+            catch (e) {
+                setUrl("");
+            }
+        };
+        look();
+        return () => clearTimeout(timer);
+    }, [appid]);
+    return h("span", { style: { width: "1.6em", height: "1.6em", flex: "none", borderRadius: "3px", overflow: "hidden", backgroundColor: "rgba(255,255,255,0.08)" } },
+        url && h("img", { src: url, alt: "", style: { display: "block", width: "100%", height: "100%", objectFit: "contain" }, onError: () => setUrl("") }));
+}
+function GameLabel({ game }) {
+    return h("span", { style: { display: "flex", alignItems: "center", gap: "8px", minWidth: 0 } },
+        h(GameIcon, { appid: game.appid }),
+        h("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } },
+            game.non_steam ? `${game.name} · non-Steam` : game.name));
 }
 function FrameGenSection() {
     const [games, setGames] = SP_REACT.useState([]);
@@ -388,7 +424,9 @@ function FrameGenSection() {
                 say.progress("Preparing Vela's NPU package and layers…");
             else if (fsrDx12)
                 say.progress(`Preparing ${FSR_DX12_LABELS[choice]}…`);
-            else if ((choice === "xess" && (!fg.xess_ready || !fg.opti_ready)) || (choice === "fsr4lite" && !fg.opti_ready))
+            else if (choice === "fsr4lite" && (!fg.opti_ready || !fg.fsr_npu_ready))
+                say.progress("Preparing Vela's OptiScaler and NPU parts…");
+            else if (choice === "xess" && (!fg.xess_ready || !fg.opti_ready))
                 say.progress(`Downloading components for ${UPSCALER_LABEL[choice]}…`);
             const nonSteam = !!games.find((g) => g.appid === appid)?.non_steam;
             const r = await setGameUpscaler(appid, choice, nonSteam, cunny ? screenSize() : null, cunny ? await getResolution(id) : "");
@@ -430,10 +468,9 @@ function FrameGenSection() {
                 say.fail(r.message || "Could not save the target FPS.");
         }, SAVE_DEBOUNCE_MS);
     };
-    const gameLabel = (game) => (game.non_steam ? `${game.name} · non-Steam` : game.name);
     return h(DFL.PanelSection, { title: "Game" },
         h(DFL.PanelSectionRow, null,
-            h(DFL.DropdownItem, { rgOptions: games.map((g) => ({ data: g.appid, label: gameLabel(g) })), selectedOption: appid, disabled: busy, onMenuOpened: () => void refreshGames(), onChange: (o) => pick(o.data), strDefaultLabel: "Select a game..." })),
+            h(DFL.DropdownItem, { rgOptions: games.map((g) => ({ data: g.appid, label: h(GameLabel, { game: g }) })), selectedOption: appid, disabled: busy, onMenuOpened: () => void refreshGames(), onChange: (o) => pick(o.data), strDefaultLabel: "Select a game..." })),
         appid && fg && h(DFL.PanelSectionRow, null,
             h(DFL.ToggleField, { label: vela ? "Vela Frame Generation" : "MAKO", description: fg.anticheat || fg.problem
                     ? h("span", { style: { color: COLORS.warn } }, fg.anticheat || fg.problem)

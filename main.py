@@ -28,8 +28,9 @@ import optiscaler  # noqa: E402
 import releases  # noqa: E402
 from cunny import UNSUPPORTED_SCREEN, Cunny, resolution_for  # noqa: E402
 from mako_layer import MakoLayer, TARGET_FPS_MIN, WRAPPER_TOKEN  # noqa: E402
-from opti_launch import BASE_PROVIDERS, PROVIDERS, prefer_fsr_input  # noqa: E402
+from opti_launch import BASE_PROVIDERS, NPU_PROVIDER, PROVIDERS, prefer_fsr_input  # noqa: E402
 from vela_framegen import VelaFrameGen  # noqa: E402
+from vela_npu import VelaNpu  # noqa: E402
 
 PLUGIN_NAME = "Jedi-Armada"
 
@@ -268,6 +269,8 @@ class Plugin:
                 self._cunny_layer = Cunny(self._home(), decky.logger, mako._lock)
                 self._vela_fg_layer = VelaFrameGen(self._home(), mako._lock)
                 self._opti_layer = optiscaler.OptiScaler(self._home(), mako._lock)
+                self._vela_npu_layer = VelaNpu(self._home(), mako._lock)
+                self._opti_layer.npu_lines = self._vela_npu_layer.wrapper_lines
                 mako.cunny_games = self._cunny_layer.wrapper_games
                 mako.vela_fg_games = self._vela_fg_layer.wrapper_games
                 mako.optiscaler_games = self._opti_layer.wrapper_games
@@ -285,6 +288,10 @@ class Plugin:
     def _vela_fg(self) -> VelaFrameGen:
         self._layer()
         return self._vela_fg_layer
+
+    def _vela_npu(self) -> VelaNpu:
+        self._layer()
+        return self._vela_npu_layer
 
     # ----- Steam -----
 
@@ -397,9 +404,9 @@ class Plugin:
                 for shortcut in self._shortcuts(with_folders=True):
                     exe = shortcut["exe"]
                     if shortcut["appid"] == appid and exe.is_absolute() and exe.suffix.lower() == ".exe" and exe.is_file():
-                        return optiscaler.scan(shortcut["folders"], exe.resolve())
+                        return optiscaler.scan(shortcut["folders"], exe.resolve(), self._opti().scan_cache)
                 return None
-            return optiscaler.scan(self._game_folders(appid))
+            return optiscaler.scan(self._game_folders(appid), cache=self._opti().scan_cache)
         except OSError as error:
             decky.logger.warning(f"[Mako-Armada] could not scan {appid} for upscalers: {error}")
             return None
@@ -533,6 +540,7 @@ class Plugin:
             "upscaler_inputs": inputs,
             "upscaler_attempt": provider in fsr_preview.PACKS and fsr_preview.trial_marker(opti.root, appid).is_file(),
             "opti_ready": bool(opti.version("vela")), "xess_ready": bool(opti.version("xess")),
+            "fsr_npu_ready": bool(npu and self._vela_npu().layer_version()),
         }
 
     def _fg_enable(self, appid: str, target_fps, non_steam: bool) -> dict:
@@ -567,11 +575,12 @@ class Plugin:
     # ----- Vela's shared NPU package and Vulkan layers -----
 
     def _vela_npu_setup(self, update: bool = False, installed_only: bool = False) -> list[str]:
-        """Install or update both layers from one Vela ZIP and reuse the shared NPU service."""
+        """Install or update Vela's NPU layers from one Vela ZIP and reuse the shared NPU service."""
         done = []
         with self._install_lock:
             home = self._home()
-            layers = (("CuNNy", self._cunny()), ("Vela Frame Generation", self._vela_fg()))
+            layers = (("CuNNy", self._cunny()), ("Vela Frame Generation", self._vela_fg()),
+                      ("FSR 4 NPU layer", self._vela_npu()))
             versions = [layer.layer_version() for _, layer in layers]
             installed = npu_pkg.installed_package(home)
             want_npu = (installed is None and not installed_only) or bool(update and installed and installed["mode"] == "user")
@@ -691,6 +700,8 @@ class Plugin:
                     if provider not in self._upscalers_for(target):
                         raise RuntimeError("These FSR 4 options need a detected DirectX 12 FSR 3.1 input.")
                     installed = self._opti_setup(provider)
+                    if provider == NPU_PROVIDER:
+                        installed += self._vela_npu_setup()
                 opti.set(appid, provider, target)
                 previous = self._cunny().disable(appid)
                 resolution = (previous or "Default") if previous is not None else None
@@ -1025,6 +1036,7 @@ class Plugin:
             self._layer().uninstall()
             self._cunny().uninstall()
             self._vela_fg().uninstall()
+            self._vela_npu().uninstall()
             self._opti().uninstall()
             # The NPU package is shared with Vela's plugin: it stays while that one is installed.
             installed = npu_pkg.installed_package(self._home())

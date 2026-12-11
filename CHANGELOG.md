@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.7.0
+
+- FSR 4.1 Lite now runs on the NPU, as **FSR 4.1 Lite · NPU**. The GPU option is gone. The plugin installs Vela's FSR 4 NPU layer and NPU package on first use. Above 1920×1080 output, or when the NPU service isn't running, Vela runs the network on the GPU.
+- FSR 4.1 Lite now loads Vela's Fast mode. Before, it could run the full FSR 4 network.
+- Games with an upscaler built into the executable, such as The Callisto Protocol's FSR 2, now offer FSR 4.1 Lite · NPU and XeSS 3.0, not only CuNNy.
+- The game list shows each game's library icon before its name.
+
 ## 3.6.1
 
 - Removed the XeSS 2.0.2.53, AMD FSR 4.1.2 and Valve FSR 4.1.1 test options. The three FSR 4 options tested in Silent Hill f appear first after Off.

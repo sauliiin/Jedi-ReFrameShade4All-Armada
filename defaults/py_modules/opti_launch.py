@@ -17,7 +17,10 @@ FSR_PROVIDER = "amd_fidelityfx_upscaler_vk.dll"
 OPTIPATCHER = "OptiScaler/plugins/OptiPatcher.asi"
 VELA_FILES = ("dxgi.dll", OPTIPATCHER, FSR_PROVIDER)
 XESS_DLL = "libxess.dll"
-BASE_PROVIDERS = ("fsr4lite", "xess")
+# FSR 4.1 Lite · NPU: Vela's FSR 4 Fast, with its network on the NPU through VK_LAYER_VELA_npu (vela_npu.py).
+NPU_PROVIDER = "fsr4lite"
+NPU_LOG_LIMIT = 1 << 20
+BASE_PROVIDERS = (NPU_PROVIDER, "xess")
 PROVIDERS = (*fsr_preview.PACKS, *BASE_PROVIDERS)
 
 
@@ -39,12 +42,25 @@ def component(root, name):
     return root / name / version
 
 
+def npu_log(root, appid):
+    return root / "games" / f"{appid}-npu.log"
+
+
+def live_settings(choice, env):
+    """Vela's live file, which its OptiScaler fork reads through VELA_LIVE_PATH. npu=2 makes the fork ask the FSR 4
+    provider for the NPU, which the wrapper's VELA_NPU=1 loads the layer for; npuexact=1 is Vela's default schedule."""
+    if choice != NPU_PROVIDER:
+        return ""
+    npu = "npu=2\nnpuexact=1\n" if env.get("VELA_NPU") == "1" else "npu=0\n"
+    return "model=fsr4fast\n" + npu
+
+
 def wine_path(path):
     return "Z:" + str(path).replace("/", "\\")
 
 
-def scaler_ini(choice, inputs, live, xess, log, *, fsr_input_only=False, root=None):
-    fsr = choice == "fsr4lite"
+def scaler_ini(choice, inputs, live, xess, log, *, fsr_input_only=False, root=None, fsr_pattern=False):
+    fsr = choice == NPU_PROVIDER
     preview = choice in fsr_preview.PACKS
     if preview:
         dx11, dx12, vk = "auto", fsr_preview.CUSTOM_NAME, "auto"
@@ -59,6 +75,7 @@ def scaler_ini(choice, inputs, live, xess, log, *, fsr_input_only=False, root=No
         f"[Plugins]\nLoadAsiPlugins={other_inputs}\n"
         f"[Inputs]\nEnableDlssInputs={other_inputs}\nEnableXeSSInputs={other_inputs}\nEnableFfxInputs=true\n"
         "UseFfxInputs=true\nUseFsr2Inputs=true\nUseFsr3Inputs=true\n"
+        f"Fsr2Pattern={'true' if fsr_pattern else 'auto'}\nFsr3Pattern={'true' if fsr_pattern else 'auto'}\n"
         "[Menu]\nDisableSplash=true\nShortcutKey=-1\nFGShortcutKey=-1\n"
         f"[Log]\nLogToFile=true\nLogLevel=2\nLogFileName={wine_path(log)}\n"
         f"[Vela]\nVelaLivePath={wine_path(live)}\n"
@@ -159,7 +176,7 @@ def launch(root, appid, settings, args):
     xess = component(root, "xess") / XESS_DLL if choice == "xess" else None
     if xess and not xess.is_file():
         raise ValueError("XeSS SDK is incomplete")
-    sources = {name: vela / name for name in VELA_FILES if name != FSR_PROVIDER or choice == "fsr4lite"}
+    sources = {name: vela / name for name in VELA_FILES if name != FSR_PROVIDER or choice == NPU_PROVIDER}
     env = dict(os.environ)
     overrides = env.get("WINEDLLOVERRIDES", "").split(";")
     for override in overrides:
@@ -170,6 +187,12 @@ def launch(root, appid, settings, args):
             break
     else:
         env["WINEDLLOVERRIDES"] = ";".join([*filter(None, overrides), "dxgi=n,b"])
+    if choice == NPU_PROVIDER:
+        # The provider reads its Fast mode from Vela's own live file or from VELA_FAST, not from VELA_LIVE_PATH.
+        env["VELA_FAST"] = "1"
+        layer_log = npu_log(root, appid)
+        if env.get("VELA_NPU") == "1" and layer_log.is_file() and layer_log.stat().st_size > NPU_LOG_LIMIT:
+            layer_log.write_bytes(b"")   # the layer appends to it every run
     vkd3d = env.get("VKD3D_CONFIG", "").split(",")
     if not {"descriptor_heap", "no_descriptor_heap"}.intersection(v.strip() for v in vkd3d):
         env["VKD3D_CONFIG"] = ",".join([*filter(None, vkd3d), "no_descriptor_heap"])
@@ -181,12 +204,13 @@ def launch(root, appid, settings, args):
             layer = scratch / "layer"
             config = scratch / "OptiScaler.ini"
             live = scratch / "live.ini"
-            live.write_text("model=fsr4fast\nnpu=0\n" if choice == "fsr4lite" else "", encoding="ascii")
+            live.write_text(live_settings(choice, env), encoding="ascii")
             env["VELA_LIVE_PATH"] = wine_path(live)
             log = root / "games" / f"{appid}.log"
             config.write_text(
                 scaler_ini(choice, set(settings["inputs"]), live, xess, log,
-                           fsr_input_only=preview or prefer_fsr_input(appid, settings), root=root),
+                           fsr_input_only=preview or prefer_fsr_input(appid, settings), root=root,
+                           fsr_pattern=bool(settings.get("fsr_pattern"))),
                 encoding="utf-8",
             )
             sources["OptiScaler.ini"] = config
